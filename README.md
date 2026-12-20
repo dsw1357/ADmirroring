@@ -27,22 +27,21 @@ admirroring is an experimental, desktop-first Android mirroring client built for
 | Component | Requirement |
 | --- | --- |
 | PC | Windows 11 x64 recommended; compatible Direct3D 11 graphics driver |
-| Runtime | [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) (LTS) |
+| Runtime | .NET 10 Desktop Runtime bundled; no separate installation |
 | Android | Android 10+ baseline; USB debugging and a supported H.264 encoder |
 | USB | USB data cable, accept the device's debugging authorization prompt |
-| External dependencies | Official Android SDK Platform-Tools and the pinned LGPL shared FFmpeg build, installed separately |
+| External dependencies | Automatically downloaded and SHA-256 verified on first run (internet required) |
 
 The application was physically tested on a Galaxy Z Fold7. Common portrait/landscape aspect ratios were verified using the same server size algorithm. Other physical devices, Android versions and encoder combinations need individual testing. The interface is currently primarily Korean.
 
 ## Download and install
 
-1. Download `admirroring-v0.1.0-win-x64.zip` from [Releases](../../releases) after the initial release exists, extract to a writable folder.
-2. Install the .NET 10 Desktop Runtime (Windows x64).
-3. Download Android SDK Platform-Tools directly from [Android Developers](https://developer.android.com/tools/releases/platform-tools) and review its terms.
-4. Run the dependency setup script with your downloaded Platform-Tools ZIP or extracted folder. It fetches the pinned FFmpeg build from its upstream release and checks its SHA-256; alternatively pass the ZIP yourself. See [INSTALL.md](INSTALL.md) for commands and manual installation.
-5. Launch `admirroring.exe`.
+1. Download the Windows x64 ZIP from [Releases](../../releases) and extract the **entire** archive to a writable local folder.
+2. Double-click **admirroring.exe**. The .NET 10 Desktop Runtime is bundled.
+3. On first run, review and accept the Android SDK terms in the app if ADB is missing. The app downloads the pinned official Platform-Tools and LGPL FFmpeg packages directly from their distributors, verifies SHA-256, and installs only the required files into its folder. No PowerShell, administrator privileges, separate runtime installation or manual DLL copying is required.
+4. Connect your phone using an authorized USB debugging connection and click Start mirroring. Later launches reuse installed libraries; refresh retries a failed download. Internet is required only if dependencies are missing.
 
-The release archive intentionally does **not** contain FFmpeg DLLs or the Android SDK Platform-Tools binaries. Their upstream distributors and licenses remain separate. The modified scrcpy server is included and its corresponding source is in this repository.
+The GitHub archive deliberately omits the separately distributed ADB and FFmpeg binaries. Automatic setup downloads about 91 MB; see [INSTALL.md](INSTALL.md) for details and offline/manual alternatives. The modified scrcpy server and corresponding source are included.
 
 ## Run
 

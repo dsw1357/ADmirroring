@@ -1,4 +1,4 @@
-param([string]$Toolchain=(Join-Path $PSScriptRoot '..\toolchain'),[string]$Out=(Join-Path $PSScriptRoot '..\run'),[string]$Runtime="",[switch]$UiOnly,[switch]$NativeOnly,[switch]$Checks)
+param([string]$Toolchain=(Join-Path $PSScriptRoot '..\toolchain'),[string]$Out=(Join-Path $PSScriptRoot '..\run'),[string]$Runtime="",[switch]$UiOnly,[switch]$NativeOnly,[switch]$Checks,[switch]$SelfContained)
 $ErrorActionPreference='Stop'
 $t=(Resolve-Path $Toolchain).Path
 $llvm=(Get-ChildItem "$t\llvm-*" -Directory | Select-Object -First 1).FullName
@@ -26,6 +26,7 @@ if(!$UiOnly){
     if($LASTEXITCODE){throw 'tests'}
 }
 if(!$NativeOnly){
-    dotnet publish "$PSScriptRoot\app\admirroring.csproj" --configuration Release -o "$Out" --self-contained false -p:DebugType=None -p:NuGetAudit=false -p:UseSharedCompilation=false "-p:AdmirroringChecks=$Checks"
+    $publishMode=if($SelfContained){@("-r","win-x64","--self-contained","true")}else{@("--self-contained","false")}
+    dotnet publish "$PSScriptRoot\app\admirroring.csproj" --configuration Release -o "$Out" @publishMode -p:DebugType=None -p:NuGetAudit=false -p:UseSharedCompilation=false "-p:AdmirroringChecks=$Checks"
     if($LASTEXITCODE){throw 'app'}
 }

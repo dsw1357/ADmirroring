@@ -35,6 +35,11 @@ public partial class App : Application {
         MainWindow=new MainWindow();MainWindow.Show();
     }
     #if CHECKS
+    sealed class RejectDependencyDownload : System.Net.Http.HttpMessageHandler {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,CancellationToken ct){
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(new byte[8188601])});
+        }
+    }
     static async Task Test(string[] args){
         if(args[0]=="--layout"){
             var w=new MainWindow{Left=-20000,Top=-20000,WindowStartupLocation=WindowStartupLocation.Manual,ShowActivated=false,ShowInTaskbar=false};
@@ -55,6 +60,23 @@ public partial class App : Application {
         GpuHeadroom.Check();Console.WriteLine("PASS GPU headroom (pure)"); AdaptivePolicy.Check(); if(Host.ParseBusy("92 100")!=92||Host.ParseBusy("101 100")!=-1||Host.ParseMaxFreq("1200000000 222000000")!=1200000000||Host.ParseMaxFreq("denied")!=0)throw new Exception("GPU sensor parser"); Console.WriteLine("PASS adaptive policy and sensor parsers");
         if(args.Length>=2&&args[1]=="--config"){
             var cfg=new Settings(); Console.WriteLine(Host.ImportQt(args[2],cfg));Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(cfg));return;
+        }
+        if(args.Length>=3 && args[1]=="--deps"){
+            string root=Path.GetFullPath(args[2]);
+            if(!File.Exists(Path.Combine(root,".dependency-test")))throw new Exception("explicit isolated fixture required");
+            var progress=new Progress<string>(s=>Console.WriteLine(s));
+            await Dependencies.InstallAsync(root,progress,CancellationToken.None);
+            await Dependencies.InstallAsync(root,progress,CancellationToken.None);
+            if(Dependencies.Needs(root,Dependencies.AdbFiles)||Dependencies.Needs(root,Dependencies.FfmpegFiles))throw new Exception("dependency check");
+            using var rejection=new System.Net.Http.HttpClient(new RejectDependencyDownload());
+            await Dependencies.InstallAsync(root,progress,CancellationToken.None,rejection);
+            var bad=Path.Combine(root,"corrupt-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(bad,"runtime"));
+            foreach(var f in Dependencies.LocalFiles)File.Copy(Path.Combine(root,f),Path.Combine(bad,f));
+            bool rejected=false;
+            try{await Dependencies.InstallAsync(bad,null,CancellationToken.None,rejection);}catch(IOException ex){rejected=ex.Message.Contains("SHA-256");}
+            if(!rejected||!Dependencies.Needs(bad,Dependencies.AdbFiles)||!Dependencies.Needs(bad,Dependencies.FfmpegFiles))throw new Exception("corruption must not install");
+            Console.WriteLine("PASS first-run install, zero network on retry, corrupted archive rejection");return;
         }
         var a=new int[12];Native.flow_stats(a,12);
         if(args.Length<2){Console.WriteLine("OK");return;}

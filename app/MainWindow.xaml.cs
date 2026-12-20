@@ -30,7 +30,7 @@ public partial class MainWindow : Window
     private Task? pendingStop;
 
     private bool loading;
-    private bool discovering;
+    private bool discovering; private string? dependencyProgress; private System.Threading.CancellationTokenSource? dependencySetup;
     private bool starting;
     private bool stopping;
     private bool importing;
@@ -89,7 +89,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        poll.Stop();
+        dependencySetup?.Cancel(); poll.Stop();
         host.Updated -= OnHostUpdated;
         Persist();
         base.OnClosing(e);
@@ -342,7 +342,7 @@ public partial class MainWindow : Window
     // ---------- 기기 ----------
 
     private void About_Click(object sender,RoutedEventArgs e) =>
-        MessageBox.Show(this,"admirroring 0.1.0\nApache-2.0 · Windows USB Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are separately installed. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(this,"admirroring 0.1.1\nApache-2.0 · Windows USB Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
 
     private async Task RefreshDevicesAsync()
     {
@@ -350,18 +350,34 @@ public partial class MainWindow : Window
 #if CHECKS
         if(LayoutPreview){devices=new[]{new Device("example-device","Android (example)","device")};DeviceBox.ItemsSource=devices;DeviceBox.SelectedIndex=0;UpdateState();return;}
 #endif
-        string[] dependencies={"runtime/adb.exe","runtime/AdbWinApi.dll","runtime/AdbWinUsbApi.dll","runtime/scrcpy-server","avcodec-63.dll","avutil-61.dll","swresample-7.dll","swscale-10.dll","flow.dll","video.dll"};
-        if(dependencies.Any(x=>!File.Exists(Path.Combine(AppContext.BaseDirectory,x)))){
+        var root=AppContext.BaseDirectory;
+        if(Dependencies.Needs(root,Dependencies.LocalFiles)){
             devices=Array.Empty<Device>();DeviceBox.ItemsSource=devices;
-            deviceError="필수 구성요소가 없습니다. Install-Dependencies.ps1 또는 INSTALL.md를 참고하세요.";
-            UpdateState();return;
+            deviceError="앱 자체 필수 파일이 빠졌습니다. GitHub ZIP 전체를 다시 압축 해제하세요.";UpdateState();return;
         }
-
         string? previous = (DeviceBox.SelectedItem as Device)?.Serial;
         discovering = true;
         deviceError = null;
         notice = "";
         UpdateState();
+
+        if(Dependencies.Needs(root,Dependencies.AdbFiles)||Dependencies.Needs(root,Dependencies.FfmpegFiles)){
+            try{
+                if(Dependencies.Needs(root,Dependencies.AdbFiles)&&!ConfirmPlatformTools()){
+                    deviceError="설치가 취소되었습니다. 새로 고침으로 다시 시작할 수 있어요.";return;
+                }
+                using var cts=new System.Threading.CancellationTokenSource();
+                dependencySetup=cts;
+                dependencyProgress="필수 구성요소 준비 중…";UpdateState();
+                await Task.Run(()=>Dependencies.InstallAsync(root,new Progress<string>(msg=>Dispatcher.InvokeAsync(()=>{if(!closing&&dependencySetup==cts){dependencyProgress=msg;UpdateState();}})),cts.Token));
+            }catch(Exception ex){
+                deviceError="필수 구성요소 설치에 실패했습니다. 인터넷 연결과 압축 해제 폴더 권한을 확인하고 새로 고침을 눌러 주세요. "+ex.Message;return;
+            }finally{
+                dependencySetup=null;dependencyProgress=null;discovering=false;if(!closing)UpdateState();
+            }
+            if(closing||!IsLoaded)return;
+            discovering=true;UpdateState();
+        }
 
         Device[] found;
         try
@@ -383,6 +399,21 @@ public partial class MainWindow : Window
             ?? found.FirstOrDefault(d => d.Serial == previous)
             ?? found.FirstOrDefault();
         UpdateState();
+    }
+
+    private bool ConfirmPlatformTools()
+    {
+        var dlg=new Window{Title="최초 실행: Android 구성요소",Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner,SizeToContent=SizeToContent.Height,Width=520,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,Background=new SolidColorBrush(Color.FromRgb(25,29,38)),Foreground=Brushes.White};
+        var panel=new StackPanel{Margin=new Thickness(24)};
+        var instructions=new TextBlock{Text="첫 실행에 필요한 ADB와 FFmpeg를 공식 배포처에서 내려받아 SHA-256을 검증하고 앱 폴더에 설치합니다. Android SDK 라이선스 약관을 읽고 동의해야 ADB 다운로드를 시작할 수 있습니다. 별도 관리자 권한이나 PowerShell 설정은 필요하지 않습니다.",TextWrapping=TextWrapping.Wrap,FontSize=14,Margin=new Thickness(0,0,0,12)};
+        var link=new TextBlock{Margin=new Thickness(0,0,0,16)};
+        var h=new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Android SDK 다운로드 및 라이선스 약관 보기")){NavigateUri=new Uri(Dependencies.AndroidTerms),Foreground=Brushes.LightSkyBlue};
+        h.RequestNavigate+=(_,e)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri){UseShellExecute=true});}catch{MessageBox.Show(dlg,Dependencies.AndroidTerms);}};
+        link.Inlines.Add(h);var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        var cancel=new Button{Content="취소",IsCancel=true,Padding=new Thickness(16,7,16,7),Margin=new Thickness(0,0,8,0)};
+        var agree=new Button{Content="약관에 동의하고 설치",Padding=new Thickness(16,7,16,7)};agree.Click+=(_,_)=>dlg.DialogResult=true;
+        buttons.Children.Add(cancel);buttons.Children.Add(agree);panel.Children.Add(instructions);panel.Children.Add(link);panel.Children.Add(buttons);dlg.Content=panel;
+        return dlg.ShowDialog()==true;
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshDevicesAsync();
@@ -621,6 +652,7 @@ public partial class MainWindow : Window
         if (notice.Length > 0) footer = notice;
         else if (closing) footer = "플레이어를 정리하고 종료하는 중입니다…";
         else if (running || starting) footer = $"{activeDevice}  ·  {settings.Mbps} Mbps";
+        else if (dependencyProgress is not null) footer = dependencyProgress;
         else if (discovering) footer = "연결된 기기를 찾는 중입니다…";
         else if (!ready) footer = "시작하려면 사용할 수 있는 기기를 먼저 선택해 주세요.";
         else footer = $"{device} · {Describe(settings)}";
@@ -663,6 +695,7 @@ public partial class MainWindow : Window
 
     private string BuildDeviceNote(Device? device)
     {
+        if (dependencyProgress is not null) return dependencyProgress;
         if (discovering) return "연결된 기기를 찾는 중입니다…";
         if (deviceError is not null) return "기기를 찾지 못했어요. " + deviceError;
         if (devices.Length == 0)

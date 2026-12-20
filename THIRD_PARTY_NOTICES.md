@@ -14,7 +14,7 @@ Corresponding modified server source is vendored in `server/` and its build reci
 
 ## FFmpeg (separately installed, NOT redistributed in the release)
 
-FFmpeg contributors; LGPL-3.0-or-later for the exact shared build (`--enable-version3 --enable-shared --disable-static`, no `--enable-gpl` or `--enable-nonfree` in the recorded build configuration). The four original DLLs are dynamically linked, not modified by admirroring. The public archive contains no FFmpeg DLLs; the user obtains them directly from the distributor and can replace compatible libraries. The bridge source is included in `video/video.cpp`.
+FFmpeg contributors; LGPL-3.0-or-later for the exact shared build (`--enable-version3 --enable-shared --disable-static`, no `--enable-gpl` or `--enable-nonfree` in the recorded build configuration). The four original DLLs are dynamically linked, not modified by admirroring. The public archive contains no FFmpeg DLLs; first-run setup obtains them directly from the distributor and can replace compatible libraries. The bridge source is included in `video/video.cpp`.
 
 Exact upstream FFmpeg code: [commit 0fdbea2f63](https://github.com/FFmpeg/FFmpeg/tree/0fdbea2f63).
 Exact build: FFmpeg-Builds autobuild-2026-12-19-13-21, Windows x64 LGPL shared, N-130314-g0fdbea2f63.
@@ -23,12 +23,12 @@ See `licenses/FFmpeg-LGPL.txt`, `licenses/Rust/GPL-3.0-or-later.txt` for incorpo
 
 ## Android SDK Platform-Tools (separately installed, NOT redistributed)
 
-The end user downloads official Android SDK Platform-Tools separately from https://developer.android.com/tools/releases/platform-tools under the applicable Google/Android SDK terms and component licenses. adb.exe and associated Windows DLLs are not part of the public release. ADB binary copies in private development tests are excluded from the public repository and archive.
+After the end user reviews and accepts the Android SDK terms in the app, the app downloads official Android SDK Platform-Tools 37.0.3 from https://developer.android.com/tools/releases/platform-tools under the applicable Google/Android SDK terms and component licenses. adb.exe and associated Windows DLLs are not part of the public release. ADB binary copies in private development tests are excluded from the public repository and archive.
 
 ## Rust, LLVM-MinGW and .NET
 
 Native build uses Rust (GNU x64, Rust 1.100.1) and LLVM-MinGW UCRT x64 20261215. The included `licenses/Rust/` and `licenses/LLVM.txt` preserve license/exception texts for linked compiler and runtime components. Source: https://github.com/rust-lang/rust and https://github.com/mstorsjo/llvm-mingw/tree/20261215. Original runtime license terms and exceptions remain applicable.
 
-The WPF application is framework-dependent and requires the separately installed Microsoft .NET 10 Desktop Runtime; .NET runtime binaries are not redistributed in this archive. See https://github.com/dotnet/wpf and https://dotnet.microsoft.com/en-us/download/dotnet/10.0.
+The Windows x64 v0.1.1 release is self-contained and includes Microsoft .NET 10.0.16 and Windows Desktop Runtime. The runtime packs are MIT licensed; exact runtime pack license and third-party notices are included in licenses/Dotnet/. See https://github.com/dotnet/wpf and https://dotnet.microsoft.com/en-us/download/dotnet/10.0.
 
 QtScrcpy's README and documented JSON key-mapping format were consulted for inspiration and interoperability. No QtScrcpy executable, Qt libraries, copied QtScrcpy keymaps or proprietary assets are included.

@@ -89,7 +89,7 @@
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock Text="admirroring" FontSize="28" FontWeight="Bold"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB Android mirroring · v0.1.0" Margin="0,1,0,0"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB Android mirroring · v0.1.1" Margin="0,1,0,0"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">

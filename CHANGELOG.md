@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — Simplified first-run installation
+
+- Self-contained Windows x64 deployment with .NET 10.0.16 Desktop Runtime.
+- First launch downloads pinned official Android Platform-Tools and LGPL FFmpeg automatically, after Android SDK terms consent when needed; verifies archive and file SHA-256 before installation.
+- Retry through Refresh, reuse installed dependencies on subsequent runs, no manual PowerShell configuration.
+
 ## 0.1.0 — Initial public preview
 
 - Renamed the prototype to admirroring; separate app identity and production data folder.

@@ -2,9 +2,11 @@
 
 ## Download the application
 
-Extract `admirroring-v0.1.0-win-x64.zip` to a writable local folder. This is an unsigned portable application, not an installer. Install the **Windows Desktop Runtime 10 x64** from [Microsoft](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). The GitHub release contains the app, native bridge DLLs and a modified scrcpy server; it intentionally omits Android Platform-Tools and FFmpeg binaries.
+Extract the entire Windows x64 ZIP to a writable local folder and run admirroring.exe. The application is unsigned and portable. The .NET 10 Desktop Runtime is included; no separate .NET installation is needed.
 
-## Install separately distributed dependencies
+If Android Platform-Tools are not present, read the linked Android SDK terms and select the in-app consent button to begin automatic setup. The client downloads pinned official Platform-Tools 37.0.3 and the LGPL FFmpeg package (about 91 MB in total) over HTTPS, verifies SHA-256 for both archives and each installed file, then installs them locally in the app folder. ADB and FFmpeg are not redistributed in the GitHub archive. No additional setup commands or administrator permissions are necessary. A writable folder and internet access on first run are required. Refresh retries a failed download; subsequent runs reuse existing complete dependency groups. If downloaded from a network with no internet access, prepare the dependencies on an internet-connected PC or use the manual method below.
+
+## Optional manual / offline dependency installation
 
 1. Download the Windows ZIP from [Android's official SDK Platform-Tools page](https://developer.android.com/tools/releases/platform-tools) after reviewing its terms; or use an official Platform-Tools folder you already installed.
 2. Open PowerShell in the extracted app directory. Review the included `Install-Dependencies.ps1` before running. Specify the path of your downloaded ZIP or folder:

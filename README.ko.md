@@ -24,7 +24,7 @@ admirroring은 모바일 게임과 지연에 민감한 작업을 위한 실험�
 ## 요구사항
 
 - Windows 11 x64 권장, Direct3D 11 지원 그래픽 드라이버
-- [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/ko-kr/download/dotnet/10.0)
+- .NET 10 Desktop Runtime 내장 (별도 설치 불필요)
 - Android 10 이상을 기본 대상으로 하며 USB 디버깅과 H.264 인코더 필요
 - USB 데이터 케이블, 디버깅 허용
 - Android SDK Platform-Tools 및 지정 FFmpeg LGPL 공유 빌드 별도 설치
@@ -33,12 +33,12 @@ admirroring은 모바일 게임과 지연에 민감한 작업을 위한 실험�
 
 ## 설치 및 실행
 
-1. [Releases](../../releases)에서 v0.1.0 Windows x64 ZIP을 내려받아 압축을 풉니다. 최초 릴리스가 공개된 이후 사용할 수 있습니다.
-2. .NET 10 Desktop Runtime을 설치합니다.
-3. [Android 공식 Platform-Tools](https://developer.android.com/tools/releases/platform-tools)에서 라이선스를 확인하고 Windows ZIP을 받습니다.
-4. [INSTALL.md](INSTALL.md)의 방법으로 `Install-Dependencies.ps1`을 실행해 외부 구성 요소를 설치합니다. FFmpeg는 고정된 업스트림 빌드를 SHA-256 검증 후 설치합니다.
-5. `admirroring.exe` 실행, USB 디버깅을 허용한 기기 연결 → 새로고침 → 미러링 시작.
+1. [Releases](../../releases)에서 Windows x64 ZIP을 내려받고 전체 압축을 쓰기 가능한 폴더에 풉니다.
+2. **admirroring.exe**를 실행합니다. .NET 10 런타임이 포함되어 있습니다.
+3. 최초 실행에 ADB가 없으면 앱의 Android SDK 약관 안내를 확인하고 동의합니다. 앱이 공식 배포처에서 ADB 및 LGPL FFmpeg를 다운로드하고 SHA-256 검증 후 자동 설치합니다. PowerShell, 별도의 런타임 설치 및 DLL 복사는 필요 없습니다.
+4. USB 디버깅을 허용한 기기를 연결하고 미러링 시작을 누릅니다. 다음 실행부터 설치된 구성요소를 재사용합니다.
 
+최초 실행 시 약 91MB의 추가 다운로드를 위해 인터넷 연결이 필요합니다. 다운로드 실패 시 새로 고침으로 재시도합니다. 일부 PC에는 제조사 USB 드라이버가 필요할 수 있습니다. 자세한 내용은 [INSTALL.md](INSTALL.md)를 참조하세요.
 
 ## 주의사항
 

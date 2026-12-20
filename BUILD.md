@@ -38,7 +38,7 @@ runtime/
 .\build.ps1 -Toolchain C:\dev\toolchain -Runtime C:\dev\runtime -Out C:\dev\admirroring-run
 ```
 
-Do not publish third-party binaries from the private build folder. For the public distribution, include the built app, native bridge, matching modified server, notices, and dependency installer; omit ADB and FFmpeg binaries, compiler tools, debug artifacts, and personal data.
+Use -SelfContained with build.ps1 to publish the Windows x64 app with the .NET runtime, and include licenses/Dotnet. Do not publish ADB or FFmpeg binaries from the private build folder. For the public distribution, include the built app, native bridge, matching modified server, notices, and dependency installer; omit ADB and FFmpeg binaries, compiler tools, debug artifacts, and personal data.
 
 ## Tests
 
@@ -56,3 +56,5 @@ Pop-Location
 Rust tests run during the native build. The included synthetic Qt keymap fixture is authored for tests, not a personal game mapping. The `tests/SizeCheck.java` test exercises the vendored server's Size.limit().round8() with 12 portrait/landscape ratios and five limits (60 cases). Real-device checks `--check --host` and `--check --ui` start/stop a Fold7 USB session; do not run them during an active game or connection.
 
 Build metadata: pinned FFmpeg archive SHA-256 `5249041bc48cda53338b3b3e815f57e391597ecb215a4e87b35a4512b2bb5e3b`; LLVM-MinGW archive SHA-256 `3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797`.
+
+The CHECKS-only dependency integration test uses --check --deps PATH, where PATH is an isolated fixture containing the three bundled native files and an explicit .dependency-test marker. It verifies real first-run downloads, no network on repeat, and rejects a corrupt archive.
