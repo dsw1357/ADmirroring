@@ -41,3 +41,7 @@ If Android Platform-Tools are not present, read the linked Android SDK terms and
 ## 한국어 요약
 
 공식 Platform-Tools ZIP을 다운로드하고 설치 스크립트에 경로를 전달하면, 지정 FFmpeg DLL과 함께 사용에 필요한 파일이 준비됩니다. 기존 앱 파일이나 PC 전역 설정은 변경하지 않으며, 필수 구성 요소가 외부 라이선스에 따라 별도 설치되는 구조입니다. 미러링 장치가 연결되어 있지 않아도 앱 설정 화면을 열 수 있습니다.
+
+## Wireless debugging (Android 11+)
+
+On a trusted local LAN, enable Wireless debugging on the phone. Click **Wi-Fi connection** in admirroring, pair using the pairing-code screen address and six digits, and then connect using the separate address from the main wireless debugging screen. The search button lists mDNS TLS connection services if available. A remembered address can become stale; use the current address if reconnect fails. No debugging port is opened by the app. Disconnect the intended address and disable Wireless debugging on the phone when done. This initial UI supports private IPv4 only; actual wireless performance varies. Stop USB mirroring normally before switching. To avoid incorrectly restoring GameManager settings after wireless endpoints change, device-side game-control writes are USB-only.

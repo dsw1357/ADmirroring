@@ -1,6 +1,6 @@
 # admirroring
 
-**Adaptive Android USB mirroring and input control for Windows.**
+**Adaptive Android USB / Wi-Fi mirroring and input control for Windows.**
 
 [한국어](README.ko.md) · [Installation](INSTALL.md) · [Build from source](BUILD.md) · [License](LICENSE)
 
@@ -11,6 +11,8 @@ admirroring is an experimental, desktop-first Android mirroring client built for
 ![GPU headroom mode](docs/images/gpu-headroom.png)
 
 ## Features
+
+- **Secure local Wi-Fi:** Android 11+ wireless debugging pairing, mDNS connection service discovery, manual private IPv4 connection/reconnection and Wi-Fi-only low-latency settings. No root, USB-to-TCP conversion or exposed public debug port.
 
 - **Adaptive GPU headroom:** monitor supported Android GPU load, frequency cap, thermal state and relative delay. Reduce capture resolution and FPS in stages, and gradually regain mirroring quality after sustained recovery.
 - **Game-aware control:** detect the foreground game automatically; where Android GameManager supports it, request a game FPS cap using the current mode, and safely restore owned settings on stop or app transition. Game rendering and capture FPS are separate.
@@ -28,11 +30,11 @@ admirroring is an experimental, desktop-first Android mirroring client built for
 | --- | --- |
 | PC | Windows 11 x64 recommended; compatible Direct3D 11 graphics driver |
 | Runtime | .NET 10 Desktop Runtime bundled; no separate installation |
-| Android | Android 10+ baseline; USB debugging and a supported H.264 encoder |
-| USB | USB data cable, accept the device's debugging authorization prompt |
+| Android | Android 10+ USB, Android 11+ Wi-Fi; supported H.264 encoder |
+| Connection | USB data cable or trusted local Wi-Fi/LAN with Android wireless debugging |
 | External dependencies | Automatically downloaded and SHA-256 verified on first run (internet required) |
 
-The application was physically tested on a Galaxy Z Fold7. Common portrait/landscape aspect ratios were verified using the same server size algorithm. Other physical devices, Android versions and encoder combinations need individual testing. The interface is currently primarily Korean.
+The application was physically tested on a Galaxy Z Fold7 over USB and on an authorized local Wi-Fi debugging connection (short stream test). Common portrait/landscape aspect ratios were verified using the same server size algorithm. Other physical devices, Android versions and encoder combinations need individual testing. The interface is currently primarily Korean.
 
 ## Download and install
 
@@ -42,6 +44,14 @@ The application was physically tested on a Galaxy Z Fold7. Common portrait/lands
 4. Connect your phone using an authorized USB debugging connection and click Start mirroring. Later launches reuse installed libraries; refresh retries a failed download. Internet is required only if dependencies are missing.
 
 The GitHub archive deliberately omits the separately distributed ADB and FFmpeg binaries. Automatic setup downloads about 91 MB; see [INSTALL.md](INSTALL.md) for details and offline/manual alternatives. The modified scrcpy server and corresponding source are included.
+
+## Wi-Fi connection (Android 11+)
+
+Enable Wireless debugging on the phone on a trusted local network, then open Wi-Fi connection in the app. Enter the pairing-code screen address and six digits once; use the different connection address from the main wireless-debugging screen or choose a discovered service. The app remembers only the last connection endpoint, never the pairing code. If mDNS is unavailable or the port changes, enter the current connection endpoint manually. Close the USB session normally before switching transport; close the wireless session and disable wireless debugging when finished. Wi-Fi retains GPU telemetry and adaptive capture but deliberately does not write device-side GameManager settings because wireless ADB endpoint identities may change.
+
+The optional default Wi-Fi low-latency profile caps the requested capture at 1280 pixels on the long side / 60 FPS / 6 Mbps without changing USB settings. Sustained measured relative transport delay reduces capture FPS to 40/30 and resolution to 1080/720 in stages; recovery requires 30 seconds of stable readings per stage. This is not an end-to-end latency guarantee. Actual throughput and game rendering rate depend on the device and network.
+
+![Wi-Fi setup](docs/images/wifi.png)
 
 ## Run
 
@@ -56,8 +66,8 @@ The GitHub archive deliberately omits the separately distributed ADB and FFmpeg 
 - Relative delay is an internal stream-delay indicator, **not** measured end-to-end input latency. Comparative performance is not established by controlled benchmarks.
 - Qualcomm KGSL telemetry is optional and device-dependent; missing data is shown as unknown. GameManager interventions require supported games/platforms. A 40 FPS request is not a guarantee of 40 FPS; a game backbuffer change may need a restart.
 - Capture resizing preserves image proportions with encoder alignment, not the game's actual internal render resolution. Key locations may need adjustment between orientations or different game layouts.
-- 1 ms configuration granularity does not guarantee a physical 1 ms click rate. Operating-system scheduling, USB transport, touch processing and game frame sampling impose limits.
-- USB, one device per application, Windows only in this initial release. Wireless pairing UI, multi-device group control, device-camera capture, general screen recording, file transfer and clipboard synchronization are not implemented.
+- 1 ms configuration granularity does not guarantee a physical 1 ms click rate. Operating-system scheduling, USB/Wi-Fi transport, touch processing and game frame sampling impose limits.
+- USB and Android 11+ Wi-Fi, one device per application, Windows only. Multi-device group control, device-camera capture, general screen recording, file transfer and clipboard synchronization are not implemented.
 - Use automation only where you have permission and in accordance with the relevant app/game rules. No root, anti-cheat bypass or thermal-limit bypass is provided.
 - Experimental, unsigned release. Verify the release checksums and review the source. No warranty.
 

@@ -89,7 +89,7 @@
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock Text="admirroring" FontSize="28" FontWeight="Bold"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB Android mirroring · v0.1.1" Margin="0,1,0,0"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB / Wi-Fi Android mirroring · v0.1.2" Margin="0,1,0,0"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
@@ -259,15 +259,17 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <ComboBox x:Name="DeviceBox" Grid.Column="0" MinHeight="38" IsEnabled="False"
                                   SelectionChanged="DeviceBox_SelectionChanged"
                                   AutomationProperties.Name="연결할 기기"
-                                  ToolTip="USB로 연결된 기기 목록입니다."/>
+                                  ToolTip="USB 및 Wi-Fi 연결 기기 목록입니다."/>
                         <Button x:Name="RefreshButton" Grid.Column="1" Content="새로 고침" Margin="10,0,0,0"
                                 MinHeight="38" MinWidth="92" Padding="14,0" Click="Refresh_Click"
-                                ToolTip="USB 기기를 다시 찾습니다. (F5)"/>
-                        <Button x:Name="HelpButton" Grid.Column="2" Content="USB 디버깅 도움말" Margin="10,0,0,0"
+                                ToolTip="USB 및 Wi-Fi 기기를 다시 찾습니다. (F5)"/>
+                        <Button x:Name="WifiButton" Grid.Column="2" Content="Wi-Fi 연결" Margin="10,0,0,0" MinHeight="38" Padding="14,0" Click="Wifi_Click"/>
+                        <Button x:Name="HelpButton" Grid.Column="3" Content="USB 도움말" Margin="10,0,0,0"
                                 MinHeight="38" Padding="14,0" Click="Help_Click"
                                 AutomationProperties.HelpText="기기가 보이지 않을 때 확인할 순서를 보여 줍니다."
                                 ToolTip="기기가 보이지 않을 때 확인할 순서를 보여 줍니다."/>

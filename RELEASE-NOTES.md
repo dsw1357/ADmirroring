@@ -1,8 +1,8 @@
-# admirroring v0.1.1 — One-step first run
+# admirroring v0.1.2 — Wi-Fi experimental preview
 
-- Extract the entire Windows x64 ZIP into a writable folder and run admirroring.exe. The .NET 10.0.16 Desktop Runtime is included.
-- On first run, the Android SDK license consent dialog is shown if Android Platform-Tools are missing. Accept to download and verify pinned Platform-Tools 37.0.3 and LGPL shared FFmpeg automatically. Internet required for approximately 91 MB of dependency downloads; subsequent launches reuse installed files.
-- No separate .NET installation, PowerShell script or administrator privileges required. USB debugging authorization on Android and, where necessary, the device USB driver are still required.
-- Offline/manual install remains available. See INSTALL.md and THIRD_PARTY_NOTICES.md.
+- Android 11+ official wireless debugging support: pair with a six-digit code, discover TLS connection services via mDNS or enter the connection IP:port manually, reconnect using the last endpoint. Pairing codes are not persisted. The app supports private IPv4 addresses and never enables debugging or opens a device port itself.
+- Optional default Wi-Fi low-latency profile: initial maximum 1280px / 60 FPS / 6 Mbps; downshift capture to 1080/720px and 40/30 FPS when relative transport delay persists, recover in stages after 30 seconds of stable readings. USB settings preserved; fixed launch bitrate, no claim of measured end-to-end latency.
+- Existing GPU telemetry/capture adaptation, touch macros, key mapping and automatic first-run dependency installation retained. Device-side GameManager writes remain USB-only to prevent journal misattribution across changing wireless endpoints.
+- Extract the full ZIP and run admirroring.exe. First run requires internet and Android SDK terms consent if ADB is missing.
 
-The app and modified scrcpy server are Apache-2.0; bundled .NET runtime and downloaded third-party dependencies have their own licenses. Experimental unsigned prerelease.
+See README.md and INSTALL.md. Physical test: a Galaxy Z Fold7 (Android 17), using an already authorized wireless debugging connection, streamed 1280×552 with 167 received and 156 presented frames in a short test; observed relative transport delay peaked at 12 ms. This is not end-to-end input latency, and the new-device pairing-code flow was not physically exercised. Profile/parser and existing input regression checks passed. Wi-Fi remains experimental.

@@ -38,6 +38,8 @@ public sealed class Settings {
     public bool Mapping {get;set;}=true;
     public bool ShowStats {get;set;}=true;
     public bool GpuHeadroomOn {get;set;}
+    public bool WifiLowLatency {get;set;}=true;
+    public string WifiLastEndpoint {get;set;}="";
     public string GamePackage {get;set;}="";
     static string FilePath => Path.Combine(AppStorage.LocalData,"Admirroring","settings.json");
     public void Validate(){
@@ -45,7 +47,7 @@ public sealed class Settings {
         if(Fps<0||Fps>240) Fps=60;
         Mbps=Math.Clamp(Mbps,1,50);
         // 예전(0.3.0) 설정 파일의 GamePackage 는 더 이상 쓰지 않는다(호환용으로 읽기만 하고 비운다). GpuHeadroomOn 은 그대로 유지한다.
-        GamePackage="";
+        GamePackage=""; if(!WifiConnection.TryEndpoint(WifiLastEndpoint,out var endpoint))WifiLastEndpoint="";else WifiLastEndpoint=endpoint;
     }
     public static Settings Load(){
         try {var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath))??new(); s.Validate(); return s;}
@@ -82,7 +84,8 @@ public static class Native {
     [DllImport("flow",CallingConvention=C)] public static extern void flow_power(int on);
 }
 public sealed record Device(string Serial,string Model,string State){
-    public override string ToString() => Model.Replace('_',' ')+"   ·   "+(State switch{"device"=>"연결됨","unauthorized"=>"USB 디버깅 허용 필요","offline"=>"연결 끊김",_=>"대기 중"});
+    public bool IsWireless => Serial.Contains(':')||Serial.Contains("_adb-tls-");
+    public override string ToString() => Model.Replace('_',' ')+"   ·   "+(State switch{"device"=>"연결됨","unauthorized"=>"디버깅 허용 필요","offline"=>"연결 끊김",_=>"대기 중"});
 }
 public sealed partial class Host {
     static string Root => AppContext.BaseDirectory;
@@ -95,8 +98,8 @@ public sealed partial class Host {
         var o=p.StandardOutput.ReadToEndAsync(); var e=p.StandardError.ReadToEndAsync();
         using var timeout=new CancellationTokenSource(8000);
         try { await p.WaitForExitAsync(timeout.Token); }
-        catch(OperationCanceledException){try{p.Kill();}catch{} throw new TimeoutException("기기 응답이 늦습니다. USB를 다시 연결해 주세요.");}
-        if(p.ExitCode!=0)throw new IOException("연결에 실패했습니다. USB 케이블과 휴대폰의 디버깅 허용 여부를 확인하세요.");
+        catch(OperationCanceledException){try{p.Kill();}catch{} throw new TimeoutException("기기 응답이 늦습니다. USB 또는 Wi-Fi 연결을 확인해 주세요.");}
+        if(p.ExitCode!=0)throw new IOException("연결에 실패했습니다. USB/Wi-Fi 연결과 휴대폰의 디버깅 허용 여부를 확인하세요.");
         return await o;
     }
     public static async Task<Device[]> Discover() => ParseDevices(await Run("devices","-l"));
@@ -108,8 +111,8 @@ public sealed partial class Host {
             var serial=m.Groups[1].Value;
             if(model=="SM_F966N")model="Galaxy Z Fold7";
             if(model=="")model="Android";
-            if(all.Any(x=>x.Model==model))model+=" ("+(all.Count+1)+")";
-            if(serial.Contains(':')||serial.Contains("_adb-tls-"))model+=" (무선)";
+            if(all.Any(x=>x.Model.StartsWith(model+" (",StringComparison.Ordinal)||x.Model==model))model+=" ("+(all.Count+1)+")";
+            if(serial.Contains(':')||serial.Contains("_adb-tls-"))model+=" (Wi-Fi)";else model+=" (USB)";
             all.Add(new(serial,model,m.Groups[2].Value));
         } return all.ToArray();
     }

@@ -58,3 +58,5 @@ Rust tests run during the native build. The included synthetic Qt keymap fixture
 Build metadata: pinned FFmpeg archive SHA-256 `5249041bc48cda53338b3b3e815f57e391597ecb215a4e87b35a4512b2bb5e3b`; LLVM-MinGW archive SHA-256 `3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797`.
 
 The CHECKS-only dependency integration test uses --check --deps PATH, where PATH is an isolated fixture containing the three bundled native files and an explicit .dependency-test marker. It verifies real first-run downloads, no network on repeat, and rejects a corrupt archive.
+
+The CHECKS-only --check --wifi-host IP:PORT test uses an explicitly paired Fold7 and starts an offscreen wireless capture, reports received/presented frames and relative transport delay, then stops. Do not run while another mirroring session is active.

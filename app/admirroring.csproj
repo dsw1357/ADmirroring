@@ -3,7 +3,7 @@
     <DefineConstants Condition="'$(AdmirroringChecks)'=='true'">$(DefineConstants);CHECKS</DefineConstants>
     <OutputType>WinExe</OutputType><UseWPF>true</UseWPF><TargetFramework>net10.0-windows</TargetFramework>
     <PlatformTarget>x64</PlatformTarget><Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings>
-    <RootNamespace>Admirroring</RootNamespace><AssemblyName>admirroring</AssemblyName><Version>0.1.1</Version><Product>admirroring</Product><Description>Adaptive Android USB mirroring for Windows</Description><Authors>dsw1357</Authors><PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RootNamespace>Admirroring</RootNamespace><AssemblyName>admirroring</AssemblyName><Version>0.1.2</Version><Product>admirroring</Product><Description>Adaptive Android USB mirroring for Windows</Description><Authors>dsw1357</Authors><PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>admirroring.ico</ApplicationIcon>
   </PropertyGroup>
 </Project>

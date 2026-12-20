@@ -44,6 +44,10 @@ public partial class App : Application {
         if(args[0]=="--layout"){
             var w=new MainWindow{Left=-20000,Top=-20000,WindowStartupLocation=WindowStartupLocation.Manual,ShowActivated=false,ShowInTaskbar=false};
             w.IsolateTest();w.LayoutPreview=true;w.Show();await Task.Delay(1300);
+            if(args.Length>1&&args[1]=="wifi"){
+                var d=new WifiDialog(w,"",true){Left=-20000,Top=-20000,WindowStartupLocation=WindowStartupLocation.Manual,ShowActivated=false};
+                d.Show();await Task.Delay(400);d.UpdateLayout();var elem=(FrameworkElement)d.Content;var bmp=new RenderTargetBitmap((int)elem.ActualWidth,(int)elem.ActualHeight,96,96,PixelFormats.Pbgra32);bmp.Render(elem);var e2=new PngBitmapEncoder();e2.Frames.Add(BitmapFrame.Create(bmp));using(var f2=File.Create("layout-wifi.png"))e2.Save(f2);d.Close();w.Close();return;
+            }
             if(args.Length>1){w.Width=740;w.Height=560;await Task.Delay(350);}
             if(args.Length>1 && args[1]=="advanced"){
                 w.AdvancedToggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));await Task.Delay(250);
@@ -54,10 +58,10 @@ public partial class App : Application {
             return;
         }
         var test=Host.ParseDevices("List of devices attached\nA device product:q model:SM_F966N transport_id:2\nB unauthorized\n");
-        if(test.Length!=2||test[0].Model!="Galaxy Z Fold7"||test[1].State!="unauthorized")throw new Exception("ADB parsing");
+        if(test.Length!=2||test[0].Model!="Galaxy Z Fold7 (USB)"||test[1].State!="unauthorized")throw new Exception("ADB parsing");
         var t=Host.ParseThermal("Thermal Status: 3\nTemperature{mValue=41.2, mType=3, mName=SKIN, mStatus=2}");
         if(t.level!=3||!t.label.Contains("41.2"))throw new Exception("Thermal");
-        GpuHeadroom.Check();Console.WriteLine("PASS GPU headroom (pure)"); AdaptivePolicy.Check(); if(Host.ParseBusy("92 100")!=92||Host.ParseBusy("101 100")!=-1||Host.ParseMaxFreq("1200000000 222000000")!=1200000000||Host.ParseMaxFreq("denied")!=0)throw new Exception("GPU sensor parser"); Console.WriteLine("PASS adaptive policy and sensor parsers");
+        WifiPolicy.Check();Console.WriteLine("PASS Wi-Fi endpoint validation, mDNS, congestion policy");GpuHeadroom.Check();Console.WriteLine("PASS GPU headroom (pure)"); AdaptivePolicy.Check(); if(Host.ParseBusy("92 100")!=92||Host.ParseBusy("101 100")!=-1||Host.ParseMaxFreq("1200000000 222000000")!=1200000000||Host.ParseMaxFreq("denied")!=0)throw new Exception("GPU sensor parser"); Console.WriteLine("PASS adaptive policy and sensor parsers");
         if(args.Length>=2&&args[1]=="--config"){
             var cfg=new Settings(); Console.WriteLine(Host.ImportQt(args[2],cfg));Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(cfg));return;
         }
@@ -81,6 +85,20 @@ public partial class App : Application {
         var a=new int[12];Native.flow_stats(a,12);
         if(args.Length<2){Console.WriteLine("OK");return;}
         if(args[1]=="--keys"){await Player.CheckInputs(args[2]);return;}
+        if(args[1]=="--wifi-host"&&args.Length==3){
+            var endpoint=args[2];
+            var wirelessSerial=await WifiConnection.Connect(endpoint);
+            var wirelessDevice=(await Host.Discover()).Single(d=>d.State=="device"&&d.Serial==wirelessSerial&&d.IsWireless&&d.Model.Contains("Fold7"));
+            var host=new Host{Offscreen=true};
+            try{
+                await host.StartAsync(wirelessDevice,new Settings{ScreenOff=false,Size=1920,Fps=60,Mbps=10,WifiLowLatency=true,PcAudio=false,GpuHeadroomOn=false});
+                var sw=Stopwatch.StartNew();int frames=0,maxLink=0,received=0;bool ready=false;
+                for(int i=0;i<30;i++){await Task.Delay(500);Native.flow_stats(a,12);if(a[0]==2&&a[4]>0){ready=true;frames=a[4];received=a[3];maxLink=Math.Max(maxLink,Native.flow_diag(2));Console.WriteLine($"WIRELESS stream {a[1]}x{a[2]} inputFrames={a[3]} outputFrames={a[4]} relativeLink={Native.flow_diag(2)}ms");}if(ready&&sw.ElapsedMilliseconds>8000&&frames>20)break;if(!host.Running)break;}
+                if(!ready||frames<20||received<20)throw new Exception("wireless stream could not be verified");
+                Console.WriteLine($"PASS Wi-Fi actual stream: {frames} presented frames, {received} received, maximum observed relative transport {maxLink}ms (not end-to-end)");
+            }finally{await host.StopAsync();}
+            return;
+        }
         var ds=await Host.Discover();
         var device=ds.Single(x=>x.State=="device"&&x.Model.Contains("Fold7"));
         if(args[1]=="--ui"){

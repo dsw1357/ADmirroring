@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 — Wi-Fi local-network connectivity
+
+- Android 11+ wireless debugging pairing, mDNS discovery, manual private IPv4 endpoint connection and remembered last address; pairing codes are never saved.
+- Wi-Fi-only low-latency profile: maximum 1280/60fps/6Mbps, sustained relative link-delay adaptation to 1080/720 and 40/30fps, staged 30-second recovery. USB settings remain unchanged.
+- No automatic device-side debugging changes. Actual wireless session performance remains network-dependent.
+
 ## 0.1.1 — Simplified first-run installation
 
 - Self-contained Windows x64 deployment with .NET 10.0.16 Desktop Runtime.

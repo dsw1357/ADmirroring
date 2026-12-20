@@ -342,9 +342,9 @@ public partial class MainWindow : Window
     // ---------- 기기 ----------
 
     private void About_Click(object sender,RoutedEventArgs e) =>
-        MessageBox.Show(this,"admirroring 0.1.1\nApache-2.0 · Windows USB Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(this,"admirroring 0.1.2\nApache-2.0 · Windows USB / Wi-Fi Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
 
-    private async Task RefreshDevicesAsync()
+    private async Task RefreshDevicesAsync(string? preferredSerial = null)
     {
         if (discovering || host.Running || starting || stopping || closing) return;
 #if CHECKS
@@ -355,7 +355,7 @@ public partial class MainWindow : Window
             devices=Array.Empty<Device>();DeviceBox.ItemsSource=devices;
             deviceError="앱 자체 필수 파일이 빠졌습니다. GitHub ZIP 전체를 다시 압축 해제하세요.";UpdateState();return;
         }
-        string? previous = (DeviceBox.SelectedItem as Device)?.Serial;
+        string? previous = preferredSerial ?? (DeviceBox.SelectedItem as Device)?.Serial;
         discovering = true;
         deviceError = null;
         notice = "";
@@ -414,6 +414,15 @@ public partial class MainWindow : Window
         var agree=new Button{Content="약관에 동의하고 설치",Padding=new Thickness(16,7,16,7)};agree.Click+=(_,_)=>dlg.DialogResult=true;
         buttons.Children.Add(cancel);buttons.Children.Add(agree);panel.Children.Add(instructions);panel.Children.Add(link);panel.Children.Add(buttons);dlg.Content=panel;
         return dlg.ShowDialog()==true;
+    }
+
+    private async void Wifi_Click(object sender,RoutedEventArgs e)
+    {
+        if(discovering||host.Running||starting||stopping||closing)return;
+        var dlg=new WifiDialog(this,settings.WifiLastEndpoint,settings.WifiLowLatency);
+        dlg.ShowDialog();
+        settings.WifiLastEndpoint=dlg.LastEndpoint;settings.WifiLowLatency=dlg.LowLatency;Persist();
+        await RefreshDevicesAsync(dlg.ConnectedSerial);
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = RefreshDevicesAsync();
@@ -606,6 +615,7 @@ public partial class MainWindow : Window
         AdvancedPanel.IsEnabled = !locked;
         DeviceBox.IsEnabled = !locked && !discovering && devices.Length > 0;
         RefreshButton.IsEnabled = !locked && !discovering;
+        WifiButton.IsEnabled = !locked && !discovering && !Dependencies.Needs(AppContext.BaseDirectory,Dependencies.AdbFiles);
         EditKeysButton.IsEnabled = running && !busy;
         EditKeysHint.Text = running
             ? "플레이어에서 키를 누르고 터치 위치를 찍으세요."
@@ -651,11 +661,11 @@ public partial class MainWindow : Window
         string footer;
         if (notice.Length > 0) footer = notice;
         else if (closing) footer = "플레이어를 정리하고 종료하는 중입니다…";
-        else if (running || starting) footer = $"{activeDevice}  ·  {settings.Mbps} Mbps";
+        else if (running || starting) footer = $"{activeDevice}  ·  {(activeDevice?.IsWireless==true&&settings.WifiLowLatency?WifiPolicy.InitialMbps(settings.Mbps):settings.Mbps)} Mbps";
         else if (dependencyProgress is not null) footer = dependencyProgress;
         else if (discovering) footer = "연결된 기기를 찾는 중입니다…";
         else if (!ready) footer = "시작하려면 사용할 수 있는 기기를 먼저 선택해 주세요.";
-        else footer = $"{device} · {Describe(settings)}";
+        else footer = $"{device} · {Describe(settings)}"+(device?.IsWireless==true&&settings.WifiLowLatency?" · Wi-Fi 저지연 (최대 1280/60fps/6Mbps)":"");
         FooterText.Text = footer;
 
         if (closing)
@@ -699,14 +709,14 @@ public partial class MainWindow : Window
         if (discovering) return "연결된 기기를 찾는 중입니다…";
         if (deviceError is not null) return "기기를 찾지 못했어요. " + deviceError;
         if (devices.Length == 0)
-            return "USB로 연결된 기기가 없어요. 케이블 연결과 폰의 USB 디버깅을 확인한 뒤 새로 고침을 눌러 주세요.";
+            return "기기가 없어요. USB 디버깅을 확인하거나 Wi-Fi 연결 메뉴를 사용하세요.";
         if (device is null) return "사용할 기기를 선택해 주세요.";
 
         return device.State switch
         {
-            "device" => "",
+            "device" => device.IsWireless && settings.WifiLowLatency ? "Wi-Fi 저지연 프로필 적용 예정 · USB 설정은 유지됩니다." : "",
             "unauthorized" => "폰 화면의 ‘USB 디버깅을 허용하시겠습니까?’ 창에서 ‘허용’을 누른 뒤 새로 고침해 주세요.",
-            "offline" => "기기가 오프라인이에요. 케이블을 다시 꽂고 폰 화면을 켠 뒤 새로 고침해 주세요.",
+            "offline" => "기기가 오프라인이에요. USB 케이블 또는 Wi-Fi 연결을 확인한 뒤 새로 고침해 주세요.",
             _ => $"기기 상태가 ‘{device.State}’이라 사용할 수 없어요. 케이블을 다시 꽂고 새로 고침해 주세요.",
         };
     }
