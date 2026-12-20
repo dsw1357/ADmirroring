@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+namespace Admirroring;
+// Windows known-folder resolution ignores LOCALAPPDATA overrides. Checks use a separate app-relative tree.
+internal static class AppStorage {
+    internal static string LocalData {
+        get {
+#if CHECKS
+            return Path.Combine(AppContext.BaseDirectory,"test-state");
+#else
+            return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+#endif
+        }
+    }
+}
+public sealed class Settings {
+    public int Size {get;set;}=1920;
+    public int Fps {get;set;}=60;
+    public int Mbps {get;set;}=10;
+    public bool PcAudio {get;set;}=true;
+    public bool ShowKeys {get;set;}=true;
+    public bool GuardDelay {get;set;}=true;
+    public bool Software {get;set;}
+    public bool ScreenOff {get;set;}
+    public bool Adaptive {get;set;}
+    public bool Topmost {get;set;}
+    public bool Mapping {get;set;}=true;
+    public bool ShowStats {get;set;}=true;
+    public bool GpuHeadroomOn {get;set;}
+    public string GamePackage {get;set;}="";
+    static string FilePath => Path.Combine(AppStorage.LocalData,"Admirroring","settings.json");
+    public void Validate(){
+        if(Size!=0 && (Size<240||Size>4320)) Size=1920;
+        if(Fps<0||Fps>240) Fps=60;
+        Mbps=Math.Clamp(Mbps,1,50);
+        // 예전(0.3.0) 설정 파일의 GamePackage 는 더 이상 쓰지 않는다(호환용으로 읽기만 하고 비운다). GpuHeadroomOn 은 그대로 유지한다.
+        GamePackage="";
+    }
+    public static Settings Load(){
+        try {var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath))??new(); s.Validate(); return s;}
+        catch(Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException){return new();}
+    }
+    public void Save(){
+        Validate(); Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        File.WriteAllText(FilePath+".new",JsonSerializer.Serialize(this,new JsonSerializerOptions{WriteIndented=true}));
+        File.Move(FilePath+".new",FilePath,true);
+    }
+}
+// 지금 전면에 있는 게임 하나(자동 감지)에만 Android 게임별 FPS 목표(40)를 요청해 폰 GPU 여유를 만든다.
+// 적용 전에 복구 기록(journal)을 먼저 남기고, 미러링이 끝나거나 다음 실행에서 원래 게임 모드로 되돌린다.
+// 모르는 값(GPU 사용률, 게임 모드)은 "지원 안 함"으로 보고 폰에 아무것도 쓰지 않는다.
+public static class Native {
+    const CallingConvention C=CallingConvention.Cdecl;
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_start(
+        [MarshalAs(UnmanagedType.LPUTF8Str)]string adb,[MarshalAs(UnmanagedType.LPUTF8Str)]string jar,
+        [MarshalAs(UnmanagedType.LPUTF8Str)]string serial,IntPtr hwnd,int size,int fps,int mbps,int software,int screenoff,int audio);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_resize(int size);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_diag(int kind);
+    // 0 큐에 넣음, -1 세션 비활성, -2 범위 오류(0..120만 허용), -3 큐 가득. 0 = 시작 시 max_fps 복원, 1..120 = 지정값.
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_capture_fps(int fps);
+    [DllImport("flow",CallingConvention=C)] public static extern void flow_stop();
+    [DllImport("flow",CallingConvention=C)] public static extern void flow_redraw();
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_stats([Out]int[] data,int len);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_touch(int action,int id,int x,int y,int width,int height);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_tap(int id,int x,int y,int width,int height);
+    [DllImport("flow",CallingConvention=C)] public static extern void flow_cancel_taps(int id);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_macro_touch(int action,int id,int x,int y,int width,int height);
+    [DllImport("flow",CallingConvention=C)] public static extern void flow_macro_cancel(int id);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_macro_pending(int id);
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_key(int action,int androidcode,int meta);
+    [DllImport("flow",CallingConvention=C)] public static extern void flow_power(int on);
+}
+public sealed record Device(string Serial,string Model,string State){
+    public override string ToString() => Model.Replace('_',' ')+"   ·   "+(State switch{"device"=>"연결됨","unauthorized"=>"USB 디버깅 허용 필요","offline"=>"연결 끊김",_=>"대기 중"});
+}
+public sealed partial class Host {
+    static string Root => AppContext.BaseDirectory;
+    static string Adb => Path.Combine(Root,"runtime","adb.exe");
+    static string Jar => Path.Combine(Root,"runtime","scrcpy-server");
+    static async Task<string> Run(params string[] args){
+        var pinfo=new ProcessStartInfo(Adb){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8};
+        foreach(var a in args)pinfo.ArgumentList.Add(a);
+        using var p=Process.Start(pinfo)??throw new IOException("기기 연결 도구를 시작할 수 없습니다.");
+        var o=p.StandardOutput.ReadToEndAsync(); var e=p.StandardError.ReadToEndAsync();
+        using var timeout=new CancellationTokenSource(8000);
+        try { await p.WaitForExitAsync(timeout.Token); }
+        catch(OperationCanceledException){try{p.Kill();}catch{} throw new TimeoutException("기기 응답이 늦습니다. USB를 다시 연결해 주세요.");}
+        if(p.ExitCode!=0)throw new IOException("연결에 실패했습니다. USB 케이블과 휴대폰의 디버깅 허용 여부를 확인하세요.");
+        return await o;
+    }
+    public static async Task<Device[]> Discover() => ParseDevices(await Run("devices","-l"));
+    internal static Device[] ParseDevices(string raw){
+        var all=new List<Device>();
+        foreach(var l in raw.Split('\n')){
+            var m=Regex.Match(l,@"^([A-Za-z0-9_.:-]+)\s+(device|offline|unauthorized)\b"); if(!m.Success)continue;
+            var model=Regex.Match(l,@"\bmodel:([^ \r\n]+)").Groups[1].Value;
+            var serial=m.Groups[1].Value;
+            if(model=="SM_F966N")model="Galaxy Z Fold7";
+            if(model=="")model="Android";
+            if(all.Any(x=>x.Model==model))model+=" ("+(all.Count+1)+")";
+            if(serial.Contains(':')||serial.Contains("_adb-tls-"))model+=" (무선)";
+            all.Add(new(serial,model,m.Groups[2].Value));
+        } return all.ToArray();
+    }
+    public static string ImportQt(string configFolder,Settings target){
+        var dict=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        if(!File.Exists(Path.Combine(configFolder,"config.ini"))&&Directory.Exists(Path.Combine(configFolder,"config")))configFolder=Path.Combine(configFolder,"config");
+        foreach(string name in new[]{"config.ini","userdata.ini"}){
+            var path=Path.Combine(configFolder,name);
+            if(!File.Exists(path))continue;
+            if(new FileInfo(path).Length>1024*1024)throw new IOException("설정 파일 크기가 너무 큽니다.");
+            bool common=false;
+            foreach(var line in File.ReadLines(path)){
+                var str=line.Trim(); if(str.StartsWith('[')){common=str.Equals("[common]",StringComparison.OrdinalIgnoreCase);continue;}
+                if(!common||str.StartsWith('#')||str.StartsWith(';'))continue;
+                var kv=str.Split('=',2); if(kv.Length==2)dict[kv[0].Trim()]=kv[1].Trim();
+            }
+        }
+        if(!dict.ContainsKey("MaxFps")&&!dict.ContainsKey("BitRate")&&!dict.ContainsKey("MaxSizeIndex"))throw new IOException("QtScrcpy의 config.ini 또는 userdata.ini가 있는 폴더를 선택하세요.");
+        if(int.TryParse(dict.GetValueOrDefault("MaxSizeIndex"),out int i)&&i>=0&&i<6)target.Size=new[]{640,720,1080,1280,1920,0}[i];
+        if(int.TryParse(dict.GetValueOrDefault("MaxFps"),out int fps))target.Fps=fps;
+        if(int.TryParse(dict.GetValueOrDefault("BitRate"),out int rate))target.Mbps=(int)Math.Round(rate/1e6);
+        if(bool.TryParse(dict.GetValueOrDefault("AutoOffScreen"),out var off))target.ScreenOff=off;
+        if(bool.TryParse(dict.GetValueOrDefault("WindowOnTop"),out var top))target.Topmost=top;
+        if(bool.TryParse(dict.GetValueOrDefault("ShowFPS"),out var show))target.ShowStats=show;
+        target.Validate();
+        return "화면 크기, 프레임 제한, 전송량, 화면 끄기, 항상 위, 성능 표시 중 저장된 값을 적용했습니다. 원본 파일은 그대로입니다.";
+    }
+    internal static (int level,string label) ParseThermal(string s){
+        var level=Regex.Match(s,@"Thermal Status:\s*(\d+)"); if(!level.Success)return (-1,"확인 불가");
+        int n=int.Parse(level.Groups[1].Value);
+        var skin=Regex.Matches(s,@"mValue=([\d.]+),[^\n]*mName=SKIN,");
+        return (n,(n==0?"정상":$"제한 {n}단계")+(skin.Count==0?"":" · "+skin[^1].Groups[1].Value+"°C"));
+    }
+}

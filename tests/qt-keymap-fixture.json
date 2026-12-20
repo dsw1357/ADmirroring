@@ -1,0 +1,35 @@
+{
+  "keyMapNodes": [
+    {
+      "type": "KMT_STEER_WHEEL",
+      "centerPos": {
+        "x": 0.2,
+        "y": 0.7
+      },
+      "upKey": "Key_W",
+      "leftKey": "Key_A",
+      "downKey": "Key_S",
+      "rightKey": "Key_D",
+      "upOffset": 0.15,
+      "downOffset": 0.15
+    },
+    {
+      "type": "KMT_CLICK",
+      "key": "Key_E",
+      "pos": {
+        "x": 0.9,
+        "y": 0.8
+      },
+      "switchMap": false
+    },
+    {
+      "type": "KMT_CLICK",
+      "key": "Key_Q",
+      "pos": {
+        "x": 0.8,
+        "y": 0.45
+      },
+      "switchMap": false
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+# Build and verification (Windows x64)
+
+A PowerShell build script compiles the Rust engine DLL, C++ video bridge, and .NET WPF client. Android server source is vendored and built separately. Runtime users do not need the developer SDK/toolchain.
+
+## Toolchain
+
+- PowerShell 7, [.NET 10 SDK x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) (tested 10.0.405).
+- Rust GNU host x86_64-pc-windows-gnu (tested 1.100.1) and its rustup/cargo environment; native code uses rustc with a self-contained linker path.
+- [LLVM-MinGW UCRT x64 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215).
+- [Pinned FFmpeg 0fdbea2f63, Windows x64 LGPL shared](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-19-13-21), including headers/libraries and DLLs.
+- Android SDK Platform 35 (android.jar and framework.aidl), Android Build Tools containing aidl.exe, d8.jar and core-lambda-stubs.jar; JDK 17. Install from official distributions.
+- Android SDK Platform-Tools obtained by the developer separately from Android Developers.
+
+The existing scripts expect a manually assembled layout (folder names are script conventions):
+
+```text
+toolchain/
+  llvm-mingw-20261215-.../
+  ffmpeg-N-130314-...-lgpl-shared/
+  cargo/bin/        (optional, if using a local rustup)
+  rustup/           (optional)
+android/
+  jdk-17.../
+  android-35/android.jar
+  android-35/framework.aidl
+  android-15/aidl.exe
+  android-15/lib/d8.jar
+  android-15/core-lambda-stubs.jar
+runtime/
+  adb.exe
+  AdbWinApi.dll
+  AdbWinUsbApi.dll
+  scrcpy-server    (generated)
+```
+
+```powershell
+.\build-server.ps1 -Android C:\dev\android -Out C:\dev\runtime
+.\build.ps1 -Toolchain C:\dev\toolchain -Runtime C:\dev\runtime -Out C:\dev\admirroring-run
+```
+
+Do not publish third-party binaries from the private build folder. For the public distribution, include the built app, native bridge, matching modified server, notices, and dependency installer; omit ADB and FFmpeg binaries, compiler tools, debug artifacts, and personal data.
+
+## Tests
+
+Use a separate build output directory. The `-Checks` flag enables diagnostic test entry points; it **does not ship in the public binary**. All WPF test data (settings, key map, macro presets and game journal) lives in `test-state/` under that test build folder, not the production known folder.
+
+```powershell
+.\build.ps1 -Toolchain C:\dev\toolchain -Runtime C:\dev\runtime -Out C:\dev\admirroring-checks -Checks
+Push-Location C:\dev\admirroring-checks
+dotnet .\admirroring.dll --check
+dotnet .\admirroring.dll --check --keys C:\dev\repo\tests\qt-keymap-fixture.json
+dotnet .\admirroring.dll --layout advanced
+Pop-Location
+```
+
+Rust tests run during the native build. The included synthetic Qt keymap fixture is authored for tests, not a personal game mapping. The `tests/SizeCheck.java` test exercises the vendored server's Size.limit().round8() with 12 portrait/landscape ratios and five limits (60 cases). Real-device checks `--check --host` and `--check --ui` start/stop a Fold7 USB session; do not run them during an active game or connection.
+
+Build metadata: pinned FFmpeg archive SHA-256 `5249041bc48cda53338b3b3e815f57e391597ecb215a4e87b35a4512b2bb5e3b`; LLVM-MinGW archive SHA-256 `3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797`.

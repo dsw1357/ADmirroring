@@ -1,0 +1,10 @@
+admirroring
+Copyright 2026 admirroring contributors (dsw1357)
+Licensed under the Apache License, Version 2.0.
+
+Includes a modified version of Genymobile scrcpy 3.3.3:
+Copyright (C) 2018 Genymobile
+Copyright (C) 2018-2025 Romain Vimont and contributors
+Apache License, Version 2.0. See server/LICENSE.
+
+See THIRD_PARTY_NOTICES.md and licenses/ for third-party components.

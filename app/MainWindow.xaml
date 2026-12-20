@@ -1,0 +1,498 @@
+<Window x:Class="Admirroring.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="admirroring"
+        Width="890" Height="810"
+        MinWidth="740" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        Background="#14171E" Foreground="#F3F6FC"
+        FontFamily="Malgun Gothic" FontSize="14"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+    <Window.Resources>
+        <SolidColorBrush x:Key="AdmirroringRaised" Color="#1D222C"/>
+        <SolidColorBrush x:Key="AdmirroringLine" Color="#2D3442"/>
+        <SolidColorBrush x:Key="AdmirroringMuted" Color="#ABB6CA"/>
+        <SolidColorBrush x:Key="AdmirroringMint" Color="#63E6BD"/>
+        <SolidColorBrush x:Key="AdmirroringAmber" Color="#FFC476"/>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="17"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource AdmirroringMuted}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="19"/>
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Opacity" Value="0.72"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+        </Style>
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource AdmirroringMuted}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,5"/>
+        </Style>
+        <Style x:Key="MetricValue" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Bahnschrift, Malgun Gothic"/>
+            <Setter Property="FontSize" Value="22"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Text" Value="—"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <Style x:Key="StepNumber" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource AdmirroringMint}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Margin" Value="0,0,10,8"/>
+            <Setter Property="LineHeight" Value="19"/>
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+        </Style>
+        <Style x:Key="StepText" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="Foreground" Value="{StaticResource AdmirroringMuted}"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Background="#14171E">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 머리말 -->
+        <Border Grid.Row="0" BorderBrush="{StaticResource AdmirroringLine}" BorderThickness="0,0,0,1" Padding="28,11,28,11">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <Path Grid.Column="0" Width="52" Height="36" Margin="0,0,16,0" VerticalAlignment="Center"
+                      Stroke="{StaticResource AdmirroringMint}" StrokeThickness="2" Fill="Transparent"
+                      StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                      Focusable="False" 
+                      Data="M6,4 H26 A2,2 0 0 1 28,6 V22 A2,2 0 0 1 26,24 H6 A2,2 0 0 1 4,22 V6 A2,2 0 0 1 6,4 Z
+                            M16,24 V30 M10,30 H22 M9,10 H15
+                            M40,8 H46 A2,2 0 0 1 48,10 V30 A2,2 0 0 1 46,32 H40 A2,2 0 0 1 38,30 V10 A2,2 0 0 1 40,8 Z
+                            M41,28 H45
+                            M28,14 H30 M36,14 H38 M33,11 L36,14 L33,17 L30,14 Z"/>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="admirroring" FontSize="28" FontWeight="Bold"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB Android mirroring · v0.1.0" Margin="0,1,0,0"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                    <Ellipse x:Name="StateDot" Width="10" Height="10" Margin="0,1,8,0" Fill="{StaticResource AdmirroringMuted}"/>
+                    <TextBlock x:Name="StateChip" Text="대기 중" FontWeight="SemiBold"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <Button Content="About" Click="About_Click" MinWidth="58" Margin="12,0,0,0"
+                            ToolTip="버전 및 라이선스 / version and licenses"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 본문 -->
+        <ScrollViewer x:Name="BodyScroll" Grid.Row="1"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+            <StackPanel Margin="28,17,28,16" MaxWidth="980">
+
+                <!-- 게임 조작 + 성능 -->
+                <Grid x:Name="TopGrid">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="28"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="게임 조작"/>
+
+                        <StackPanel x:Name="ControlOptions">
+                            <CheckBox x:Name="MappingBox" Content="키보드로 게임 조작하기" MinHeight="26"
+                                      Click="Option_Click"
+                                      ToolTip="켜면 PC 키보드와 마우스 입력이 폰 터치로 바뀝니다."/>
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                       Text="키보드가 안 되는 게임은 터치 위치를 지정하세요."/>
+
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" MinWidth="82"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="W A S D" Margin="0,0,14,10"
+                                           FontFamily="Bahnschrift, Malgun Gothic" FontWeight="SemiBold"
+                                           Foreground="{StaticResource AdmirroringMint}"/>
+                                <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource Caption}" Margin="0,1,0,10"
+                                           Text="스틱 중심을 지정하면 이동할 수 있어요."/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="키 터치" Margin="0,0,14,0"
+                                           FontWeight="SemiBold" Foreground="{StaticResource AdmirroringMint}"/>
+                                <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Caption}" Margin="0,1,0,0"
+                                           Text="키를 누르는 동안 해당 위치를 터치해요."/>
+                            </Grid>
+                        </StackPanel>
+
+                        <Button x:Name="EditKeysButton" Content="키 배치 편집기 열기" Margin="0,16,0,0"
+                                HorizontalAlignment="Left" MinHeight="36" MinWidth="150" Padding="16,0"
+                                Click="EditKeys_Click" IsEnabled="False"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="게임을 하는 중에 키 위치를 바로 고칠 수 있는 편집기를 엽니다. 연결한 뒤에 사용할 수 있어요."/>
+                        <TextBlock x:Name="EditKeysHint" Style="{StaticResource Caption}" Margin="0,6,0,0"
+                                   Text="편집기는 미러링을 시작한 뒤에 열 수 있어요."/>
+
+
+                    </StackPanel>
+
+                    <Border Grid.Column="2" Background="{StaticResource AdmirroringRaised}" CornerRadius="6" Padding="18,16,18,18"
+                            VerticalAlignment="Top">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="실시간 성능" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="StatusText" Text="연결 안 됨" FontSize="14" FontWeight="SemiBold"
+                                       Background="Transparent" MinHeight="60"
+                                       LineHeight="20" LineStackingStrategy="BlockLineHeight"
+                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                                       ToolTip="상대 지연(기기·USB 평균)은 각각 자기 최소값 대비 늘어난 만큼입니다. 두 값은 더하는 값이 아니며, 입력부터 화면 표시까지의 전체 지연(end-to-end)도 아닙니다."/>
+
+                            <Grid Margin="0,18,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,10,16" Background="Transparent"
+                                            ToolTip="휴대폰에서 PC로 초당 도착하는 화면 수입니다.">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Text="수신"/>
+                                    <TextBlock x:Name="InputValue" Style="{StaticResource MetricValue}"
+                                               AutomationProperties.Name="수신 프레임"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,16" Background="Transparent"
+                                            ToolTip="PC가 초당 화면 출력을 요청한 횟수입니다.">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Text="출력"/>
+                                    <TextBlock x:Name="PresentValue" Style="{StaticResource MetricValue}"
+                                               AutomationProperties.Name="출력 프레임"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,10,0" Background="Transparent"
+                                            ToolTip="PC의 프레임당 디코딩과 출력 요청 시간입니다. 입력부터 표시까지 걸린 시간과는 다릅니다.">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Text="PC 영상 처리"/>
+                                    <TextBlock x:Name="DecodeValue" Style="{StaticResource MetricValue}"
+                                               AutomationProperties.Name="PC 영상 처리 시간"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" Grid.Column="1" Background="Transparent"
+                                            ToolTip="폰 온도와 발열 제한 단계입니다.">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Text="발열"/>
+                                    <TextBlock x:Name="HeatValue" Style="{StaticResource MetricValue}"
+                                               FontSize="15" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"
+                                               AutomationProperties.Name="폰 발열"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock x:Name="HeatNote" Style="{StaticResource Caption}" Margin="0,16,0,0"
+                                       Foreground="{StaticResource AdmirroringAmber}" Visibility="Collapsed"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- 소리 · 지연 · 키 표시 -->
+                <Border Height="1" Background="{StaticResource AdmirroringLine}" Margin="0,14,0,0"/>
+                <Grid x:Name="PlayOptions" Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <CheckBox x:Name="PcAudioBox" Grid.Column="0" Margin="0,0,16,0" VerticalContentAlignment="Top"
+                              Click="Option_Click"
+                              ToolTip="폰의 시스템 소리를 Windows PC로 재생합니다. 켜면 폰 자체는 조용할 수 있어요.">
+                        <StackPanel>
+                            <TextBlock Text="PC에서 소리 재생"/>
+                            <TextBlock Style="{StaticResource Hint}" Text="폰 소리를 PC로 들려줘요. 폰은 조용할 수 있어요."/>
+                        </StackPanel>
+                    </CheckBox>
+                    <CheckBox x:Name="GuardDelayBox" Grid.Column="1" Margin="0,0,16,0" VerticalContentAlignment="Top"
+                              Click="Option_Click"
+                              ToolTip="지연이 쌓이면 영상 크기만 잠시 줄여 따라잡습니다. 소리와 조작은 그대로 유지되고, 플레이어의 ‘화질 복원’ 버튼으로 바로 되돌릴 수 있어요. 끄면 지연이 생겨도 원본 선명도를 그대로 유지합니다.">
+                        <StackPanel>
+                            <TextBlock Text="전투 지연 자동 완화"/>
+                            <TextBlock Style="{StaticResource Hint}" Text="지연되면 영상만 잠시 줄여요. 끄면 원본 선명도를 유지해요."/>
+                        </StackPanel>
+                    </CheckBox>
+                    <CheckBox x:Name="ShowKeysBox" Grid.Column="2" VerticalContentAlignment="Top"
+                              Click="Option_Click"
+                              ToolTip="게임 화면 위에 키가 터치되는 위치를 보여 줍니다. 플레이어에서도 바꿀 수 있어요.">
+                        <StackPanel>
+                            <TextBlock Text="키 위치 표시"/>
+                            <TextBlock Style="{StaticResource Hint}" Text="게임 화면에 키 위치를 보여 줘요."/>
+                        </StackPanel>
+                    </CheckBox>
+                </Grid>
+
+                <!-- 기기 연결 -->
+                <Border Height="1" Background="{StaticResource AdmirroringLine}" Margin="0,13,0,0"/>
+                <StackPanel Margin="0,13,0,0">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="기기 연결"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="DeviceBox" Grid.Column="0" MinHeight="38" IsEnabled="False"
+                                  SelectionChanged="DeviceBox_SelectionChanged"
+                                  AutomationProperties.Name="연결할 기기"
+                                  ToolTip="USB로 연결된 기기 목록입니다."/>
+                        <Button x:Name="RefreshButton" Grid.Column="1" Content="새로 고침" Margin="10,0,0,0"
+                                MinHeight="38" MinWidth="92" Padding="14,0" Click="Refresh_Click"
+                                ToolTip="USB 기기를 다시 찾습니다. (F5)"/>
+                        <Button x:Name="HelpButton" Grid.Column="2" Content="USB 디버깅 도움말" Margin="10,0,0,0"
+                                MinHeight="38" Padding="14,0" Click="Help_Click"
+                                AutomationProperties.HelpText="기기가 보이지 않을 때 확인할 순서를 보여 줍니다."
+                                ToolTip="기기가 보이지 않을 때 확인할 순서를 보여 줍니다."/>
+                    </Grid>
+                    <TextBlock x:Name="DeviceNote" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                               AutomationProperties.LiveSetting="Polite"/>
+
+                    <StackPanel x:Name="HelpPanel" Visibility="Collapsed" Margin="0,14,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Style="{StaticResource StepNumber}" Text="1"/>
+                            <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource StepText}"
+                                       Text="폰의 설정 > 휴대전화 정보 > 소프트웨어 정보에서 ‘빌드 번호’를 7번 누르면 개발자 옵션이 켜집니다."/>
+                            <TextBlock Grid.Row="1" Style="{StaticResource StepNumber}" Text="2"/>
+                            <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource StepText}"
+                                       Text="설정 > 개발자 옵션에서 ‘USB 디버깅’을 켭니다."/>
+                            <TextBlock Grid.Row="2" Style="{StaticResource StepNumber}" Text="3"/>
+                            <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource StepText}"
+                                       Text="데이터 전송이 되는 USB 케이블로 PC와 연결합니다. 충전 전용 케이블은 인식되지 않아요."/>
+                            <TextBlock Grid.Row="3" Style="{StaticResource StepNumber}" Text="4"/>
+                            <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource StepText}"
+                                       Text="휴대폰의 USB 디버깅 확인 창에서 연결한 PC가 맞는지 확인한 후 허용을 누르세요."/>
+                            <TextBlock Grid.Row="4" Style="{StaticResource StepNumber}" Text="5" Margin="0,0,10,0"/>
+                            <TextBlock Grid.Row="4" Grid.Column="1" Style="{StaticResource StepText}" Margin="0"
+                                       Text="이 창에서 ‘새로 고침’을 누르면 기기가 목록에 나타납니다."/>
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 화질 -->
+                <Border Height="1" Background="{StaticResource AdmirroringLine}" Margin="0,15,0,0"/>
+                <StackPanel Margin="0,13,0,0">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="화질 선택"/>
+
+                    <ListBox x:Name="PresetList" SelectionChanged="Preset_SelectionChanged"
+                             PreviewMouseWheel="Preset_PreviewMouseWheel"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                             HorizontalContentAlignment="Stretch"
+                             AutomationProperties.Name="화질 프리셋">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Rows="1"/>
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                        <ListBoxItem Tag="1280,60,8" ToolTip="반응 속도를 우선합니다. 1280 · 60fps · 8Mbps"
+                                     AutomationProperties.Name="저지연">
+                            <StackPanel Margin="4,4">
+                                <TextBlock Text="저지연" FontWeight="SemiBold" FontSize="15"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="반응 속도 우선"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="1280 · 60fps · 8Mbps"/>
+                            </StackPanel>
+                        </ListBoxItem>
+                        <ListBoxItem Tag="1920,60,10" ToolTip="대부분의 게임에 잘 맞는 기본값입니다. 1920 · 60fps · 10Mbps"
+                                     AutomationProperties.Name="균형">
+                            <StackPanel Margin="4,4">
+                                <TextBlock Text="균형" FontWeight="SemiBold" FontSize="15"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="대부분의 게임에 추천"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="1920 · 60fps · 10Mbps"/>
+                            </StackPanel>
+                        </ListBoxItem>
+                        <ListBoxItem Tag="0,60,16" ToolTip="폰 화면 원본 크기로 선명하게 봅니다. 원본 · 60fps · 16Mbps"
+                                     AutomationProperties.Name="선명">
+                            <StackPanel Margin="4,4">
+                                <TextBlock Text="선명" FontWeight="SemiBold" FontSize="15"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="원본 크기, 화질 우선"/>
+                                <TextBlock Style="{StaticResource Hint}" Text="원본 · 60fps · 16Mbps"/>
+                            </StackPanel>
+                        </ListBoxItem>
+                    </ListBox>
+
+                    <TextBlock Visibility="Collapsed" x:Name="PresetNote" Margin="0,10,0,0" FontWeight="SemiBold"/>
+                    <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0"
+                               Text="게임 해상도는 그대로 유지됩니다. 미러링 화면이 끊기면 저지연을 선택하세요."/>
+                </StackPanel>
+
+                <!-- 고급 -->
+                <Border Height="1" Background="{StaticResource AdmirroringLine}" Margin="0,15,0,0"/>
+                <StackPanel Margin="0,13,0,0">
+                    
+                    <WrapPanel>
+                    <Button x:Name="AdvancedToggle" Content="고급 설정 펼치기" HorizontalAlignment="Left"
+                            MinHeight="36" Padding="16,0" Click="AdvancedToggle_Click"
+                            ToolTip="영상 크기, 프레임, 비트레이트와 세부 옵션을 직접 정합니다."/>
+
+                        <StackPanel x:Name="ImportPanel" Margin="12,0,0,0">
+                            <Button x:Name="ImportButton" Content="QtScrcpy 설정 가져오기…"
+                                    HorizontalAlignment="Left" MinHeight="36" Padding="16,0"
+                                    Click="Import_Click"
+                                    ToolTip="기존 QtScrcpy의 config.ini와 userdata.ini가 들어 있는 폴더를 고릅니다."/>
+                            
+                            <TextBlock x:Name="ImportResult" MaxWidth="360" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                       Foreground="#F3F6FC" Visibility="Collapsed"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </WrapPanel>
+                    <StackPanel x:Name="AdvancedPanel" Visibility="Collapsed" Margin="0,16,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                <TextBlock x:Name="SizeLabel" Style="{StaticResource FieldLabel}" Text="영상 크기 (px)"/>
+                                <ComboBox x:Name="SizeBox" IsEditable="True" MinHeight="36"
+                                          SelectionChanged="Size_SelectionChanged"
+                                          LostKeyboardFocus="Combo_LostKeyboardFocus"
+                                          PreviewKeyDown="Combo_PreviewKeyDown"
+                                          AutomationProperties.LabeledBy="{Binding ElementName=SizeLabel}"
+                                          ToolTip="미러링 영상의 긴 변 길이입니다. 0은 원본 크기예요. 게임 해상도와는 다릅니다."/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="0은 원본 크기"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                                <TextBlock x:Name="FpsLabel" Style="{StaticResource FieldLabel}" Text="프레임 (fps)"/>
+                                <ComboBox x:Name="FpsBox" IsEditable="True" MinHeight="36"
+                                          SelectionChanged="Fps_SelectionChanged"
+                                          LostKeyboardFocus="Combo_LostKeyboardFocus"
+                                          PreviewKeyDown="Combo_PreviewKeyDown"
+                                          AutomationProperties.LabeledBy="{Binding ElementName=FpsLabel}"
+                                          ToolTip="1초에 보낼 화면 수입니다. 0은 제한 없음이에요."/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="0은 제한 없음"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2">
+                                <TextBlock x:Name="MbpsLabel" Style="{StaticResource FieldLabel}" Text="전송량 (Mbps)"/>
+                                <ComboBox x:Name="MbpsBox" IsEditable="True" MinHeight="36"
+                                          SelectionChanged="Mbps_SelectionChanged"
+                                          LostKeyboardFocus="Combo_LostKeyboardFocus"
+                                          PreviewKeyDown="Combo_PreviewKeyDown"
+                                          AutomationProperties.LabeledBy="{Binding ElementName=MbpsLabel}"
+                                          ToolTip="영상 전송량입니다. 1~50 사이, 높을수록 선명하지만 USB 부담이 커져요."/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="1 ~ 50"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock x:Name="FieldNote" Style="{StaticResource Caption}" Margin="0,10,0,0"
+                                   Visibility="Collapsed" Foreground="#F3F6FC"
+                                   AutomationProperties.LiveSetting="Assertive"/>
+
+                        <UniformGrid Columns="2" Margin="0,13,0,0">
+                            <CheckBox x:Name="SoftwareBox" Margin="0,0,16,16" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTip="화면이 깨지거나 영상이 나오지 않을 때만 켜세요. 폰이 아니라 PC의 CPU로 영상을 풀기 때문에 PC CPU 사용량이 늘어납니다.">
+                                <StackPanel>
+                                    <TextBlock Text="소프트웨어 디코딩"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="화면이 깨질 때만 켜세요. 폰이 아닌 PC CPU를 더 씁니다."/>
+                                </StackPanel>
+                            </CheckBox>
+                            <CheckBox x:Name="ScreenOffBox" Margin="0,0,0,16" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTip="연결하는 동안 폰 화면을 꺼서 배터리와 발열을 줄입니다.">
+                                <StackPanel>
+                                    <TextBlock Text="휴대폰 화면 끄기"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="연결하는 동안 폰 화면을 꺼서 발열을 줄여요."/>
+                                </StackPanel>
+                            </CheckBox>
+                            <CheckBox x:Name="AdaptiveBox" Margin="0,0,16,16" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTip="발열 경고가 오래 이어지면 USB 연결을 끊지 않고 영상 해상도를 낮춥니다.">
+                                <StackPanel>
+                                    <TextBlock Text="발열 시 해상도 낮추기"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="발열 경고가 오래 이어지면 연결을 유지한 채 해상도를 낮춰요."/>
+                                </StackPanel>
+                            </CheckBox>
+                            <CheckBox x:Name="TopmostBox" Margin="0,0,0,16" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTip="게임 창을 다른 창 위에 항상 보여 줍니다.">
+                                <StackPanel>
+                                    <TextBlock Text="항상 위에 표시"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="게임 창이 다른 창 뒤로 가지 않아요."/>
+                                </StackPanel>
+                            </CheckBox>
+                            <CheckBox x:Name="StatsBox" Margin="0,0,16,0" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTip="게임 창에서도 출력과 처리 시간 등 성능 수치를 보여 줍니다.">
+                                <StackPanel>
+                                    <TextBlock Text="통계 표시"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="게임 창에서도 성능 수치를 보여 줘요."/>
+                                </StackPanel>
+                            </CheckBox>
+                        </UniformGrid>
+
+                        <Border Height="1" Background="{StaticResource AdmirroringLine}" Margin="0,16,0,0"/>
+                        <StackPanel Margin="0,14,0,0">
+                            <CheckBox x:Name="GpuHeadroomBox" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTip="GPU 부하·클럭·열·지연에 따라 미러링 해상도와 FPS를 적응형으로 조절하고, 지원하는 전면 게임의 FPS 상한을 요청합니다.">
+                                <StackPanel>
+                                    <TextBlock Text="GPU 여유 확보 모드"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="열·GPU·지연을 함께 판단해 미러링 화질과 FPS를 조절해요."/>
+                                </StackPanel>
+                            </CheckBox>
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                       Text="지속 GPU 과부하·클럭 상한·열 상태·상대 지연에 따라 미러링을 단계적으로 낮추고, 정상 상태가 30초 지속되면 복구합니다. 지원되는 전면 게임은 GPU 90% 이상 및 지연 발생 시 FPS 최대 40을 요청합니다. 게임 해상도 배율은 재시작이 필요할 수 있어요. 종료 또는 앱 전환 시 게임 설정을 복원하며, 이 모드 사용 중에는 기존 자동 화질 조절 대신 통합 제어가 동작합니다."/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- 하단 고정 실행 영역 -->
+        <Border Grid.Row="2" Background="{StaticResource AdmirroringRaised}"
+                BorderBrush="{StaticResource AdmirroringLine}" BorderThickness="0,1,0,0" Padding="28,11">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FooterText" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,20,0"
+                           TextWrapping="Wrap" TextTrimming="None" MaxHeight="48"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="ActionButton" Grid.Column="1" Style="{StaticResource Primary}"
+                        Content="미러링 시작" MinWidth="168" MinHeight="46" Padding="26,0"
+                        FontSize="15" FontWeight="SemiBold"
+                        Click="Action_Click" IsEnabled="False"
+                        ToolTipService.ShowOnDisabled="True"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
+
