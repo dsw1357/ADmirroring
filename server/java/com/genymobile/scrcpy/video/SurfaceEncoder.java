@@ -19,6 +19,7 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Surface;
@@ -42,9 +43,15 @@ public class SurfaceEncoder implements AsyncProcessor {
     private final Streamer streamer;
     private final String encoderName;
     private final List<CodecOption> codecOptions;
-    private final int videoBitRate;
+    private static final int POLL_TIMEOUT_US = 30_000; // wake up regularly (static screen) to consume control requests
+    private static final long REBUILD_EOS_TIMEOUT_MS = 200; // max wait for the EOS after a forced reset
+
     private final float maxFps;
     private final boolean downsizeOnError;
+
+    // Encoder-thread state: what the running (or about to start) encoder is configured with
+    private int curBitRate; // bps
+    private float appliedFps; // 0 = unlimited
 
     private boolean firstFrameSent;
     private int consecutiveErrors;
@@ -57,17 +64,34 @@ public class SurfaceEncoder implements AsyncProcessor {
     public SurfaceEncoder(SurfaceCapture capture, Streamer streamer, Options options) {
         this.capture = capture;
         this.streamer = streamer;
-        this.videoBitRate = options.getVideoBitRate();
+        this.curBitRate = options.getVideoBitRate();
         this.maxFps = options.getMaxFps();
+        this.appliedFps = this.maxFps;
         this.codecOptions = options.getVideoCodecOptions();
         this.encoderName = options.getVideoEncoder();
         this.downsizeOnError = options.getDownsizeOnError();
         capture.initMaxFps(this.maxFps);
+        // Config initialized from the startup options: bitrate-only / sync requests never need a restart, and the
+        // initial echo (reqId 0, result 0) already carries the real launch settings.
+        capture.initMaxSize(options.getMaxSize());
+        streamer.setVideoAck(0, echoFps(appliedFps), echoMbps(curBitRate), 0);
     }
 
-    // admirroring: format for the given max fps (0 = unlimited), with optional low-latency tuning.
+    private static int echoFps(float fps) {
+        return Math.max(0, Math.min(65535, Math.round(fps)));
+    }
+
+    private static int echoMbps(int bitRate) {
+        return (int) Math.max(0L, Math.min(65535L, ((long) bitRate + 500_000L) / 1_000_000L));
+    }
+
+    private void ack(int reqId, int result) {
+        streamer.setVideoAck(reqId, echoFps(appliedFps), echoMbps(curBitRate), result);
+    }
+
+    // admirroring: format for the given max fps (0 = unlimited) and current bitrate, with optional low-latency tuning.
     private MediaFormat buildFormat(Codec codec, boolean tuned, float fps) {
-        MediaFormat format = createFormat(codec.getMimeType(), videoBitRate, fps, codecOptions);
+        MediaFormat format = createFormat(codec.getMimeType(), curBitRate, fps, codecOptions);
         if (tuned) {
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
             format.setInteger(MediaFormat.KEY_LATENCY, 1);
@@ -79,8 +103,8 @@ public class SurfaceEncoder implements AsyncProcessor {
     private void streamCapture() throws IOException, ConfigurationException {
         Codec codec = streamer.getCodec();
         MediaCodec mediaCodec = createMediaCodec(codec, encoderName);
-        float appliedFps = maxFps;
         boolean tuned = Build.VERSION.SDK_INT >= 29;
+        int formatBitRate = curBitRate;
         MediaFormat format = buildFormat(codec, tuned, appliedFps);
         capture.init(reset);
 
@@ -90,13 +114,36 @@ public class SurfaceEncoder implements AsyncProcessor {
 
             do {
                 reset.consumeReset(); // If a capture reset was requested, it is implicitly fulfilled
+
+                // admirroring (type 20): consume the merged pending request BEFORE prepare(), so size + fps + bitrate are applied by
+                // this single (re)build. The request stays "in flight" (not ACKed) until the encoder has started successfully.
+                // Previous values are kept to revert if the new configuration cannot start.
+                final int prevMaxSize = capture.getCurrentMaxSize();
+                final float prevFps = appliedFps;
+                final int prevBitRate = curBitRate;
+                SurfaceCapture.VideoRequest inFlight = capture.takeRequest();
+                if (inFlight != null) {
+                    if (!inFlight.hasSettings) {
+                        ack(inFlight.reqId, -1); // invalid request: settings untouched
+                        inFlight = null;
+                    } else if (inFlight.maxSize != prevMaxSize && !capture.setMaxSize(inFlight.maxSize)) {
+                        ack(inFlight.reqId, -1); // capture refused the size: nothing applied
+                        inFlight = null;
+                    } else {
+                        capture.setCurrentMaxSize(inFlight.maxSize);
+                        capture.setWantedMaxFps(inFlight.fps);
+                        curBitRate = inFlight.mbps * 1_000_000;
+                    }
+                }
+
                 // admirroring: read the newest requested fps AFTER consuming the reset flag (a request publishes the value before
                 // raising the flag, so no update can be lost). Rapid changes collapse into the latest value here.
                 float wantedFps = capture.getWantedMaxFps();
-                if (wantedFps != appliedFps) {
+                if (wantedFps != appliedFps || curBitRate != formatBitRate) {
                     appliedFps = wantedFps;
+                    formatBitRate = curBitRate;
                     format = buildFormat(codec, tuned, appliedFps);
-                    Ln.i("Encoder max fps -> " + (appliedFps > 0 ? String.valueOf(appliedFps) : "unlimited"));
+                    Ln.i("Encoder max fps -> " + (appliedFps > 0 ? String.valueOf(appliedFps) : "unlimited") + ", bitrate " + curBitRate);
                 }
                 capture.prepare();
                 Size size = capture.getSize();
@@ -120,9 +167,20 @@ public class SurfaceEncoder implements AsyncProcessor {
 
                     mediaCodec.start();
                     mediaCodecStarted = true;
+                    capture.consumeSyncFrameRequest(); // a fresh encoder starts with an IDR: drop a request that predates it
 
                     // Set the MediaCodec instance to "interrupt" (by signaling an EOS) on reset
                     reset.setRunningMediaCodec(mediaCodec);
+
+                    // The encoder started with the requested settings: now (and only now) they become the echoed config.
+                    // result 1 = accepted and configured, NOT a measured FPS. A rejected latest request is ACKed -1 with the new
+                    // (earlier valid) settings it did not invalidate.
+                    if (inFlight != null) {
+                        ack(inFlight.reqId, inFlight.rejected ? -1 : 1);
+                        inFlight = null;
+                    } else {
+                        streamer.setVideoSettings(echoFps(appliedFps), echoMbps(curBitRate)); // e.g. legacy type 19 change
+                    }
 
                     if (stopped.get()) {
                         alive = false;
@@ -141,7 +199,19 @@ public class SurfaceEncoder implements AsyncProcessor {
                         throw e;
                     }
                     Ln.e("Capture/encoding error: " + e.getClass().getName() + ": " + e.getMessage());
-                    if (tuned) {
+                    if (inFlight != null) {
+                        // The requested configuration could not start: revert to the last working settings and report -1.
+                        // (The next iteration rebuilds with the old values; a failure there goes through the usual retry path.)
+                        if (capture.getCurrentMaxSize() != prevMaxSize) {
+                            capture.setMaxSize(prevMaxSize);
+                            capture.setCurrentMaxSize(prevMaxSize);
+                        }
+                        capture.setWantedMaxFps(prevFps);
+                        curBitRate = prevBitRate;
+                        // appliedFps/formatBitRate still hold the failed values, so the next iteration rebuilds the format
+                        streamer.setVideoAck(inFlight.reqId, echoFps(prevFps), echoMbps(prevBitRate), -1);
+                        inFlight = null;
+                    } else if (tuned) {
                         tuned = false;
                         format = buildFormat(codec, false, appliedFps);
                     } else if (!prepareRetry(size)) {
@@ -202,6 +272,7 @@ public class SurfaceEncoder implements AsyncProcessor {
         if (!accepted) {
             return false;
         }
+        capture.setCurrentMaxSize(newMaxSize); // keep type 20 change detection in sync with the real capture size
 
         // Retry with a smaller size
         Ln.i("Retrying with -m" + newMaxSize + "...");
@@ -223,30 +294,121 @@ public class SurfaceEncoder implements AsyncProcessor {
     private void encode(MediaCodec codec, Streamer streamer) throws IOException {
         MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
 
-        boolean eos;
+        boolean eos = false;
+        boolean rebuildRequested = false;
+        long rebuildDeadline = 0; // uptime ms after which we stop waiting for the forced EOS
         do {
-            int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, -1);
+            // Finite timeout: on a static screen no frame may come out, but control requests must still be consumed
+            int outputBufferId = codec.dequeueOutputBuffer(bufferInfo, POLL_TIMEOUT_US);
+            // After a forced reset (EOS signaled once), give up draining if the EOS never arrives: stale frames are not sent anymore
+            boolean drainExpired = rebuildRequested && SystemClock.uptimeMillis() >= rebuildDeadline;
             try {
-                eos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                // On EOS, there might be data or not, depending on bufferInfo.size
-                if (outputBufferId >= 0 && bufferInfo.size > 0) {
-                    ByteBuffer codecBuffer = codec.getOutputBuffer(outputBufferId);
+                // bufferInfo is only meaningful when a buffer was returned (negative = TRY_AGAIN/format change: flags are stale)
+                if (outputBufferId >= 0) {
+                    eos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    // On EOS, there might be data or not, depending on bufferInfo.size
+                    if (bufferInfo.size > 0 && (eos || !drainExpired)) {
+                        ByteBuffer codecBuffer = codec.getOutputBuffer(outputBufferId);
 
-                    boolean isConfig = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
-                    if (!isConfig) {
-                        // If this is not a config packet, then it contains a frame
-                        firstFrameSent = true;
-                        consecutiveErrors = 0;
+                        boolean isConfig = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                        if (!isConfig) {
+                            // If this is not a config packet, then it contains a frame
+                            firstFrameSent = true;
+                            consecutiveErrors = 0;
+                        }
+
+                        streamer.writePacket(codecBuffer, bufferInfo);
                     }
-
-                    streamer.writePacket(codecBuffer, bufferInfo);
                 }
             } finally {
                 if (outputBufferId >= 0) {
                     codec.releaseOutputBuffer(outputBufferId, false);
                 }
             }
+
+            if (!eos && drainExpired) {
+                // The forced EOS did not come in time: return to the outer loop, which consumes the reset flag and applies the
+                // put-back request by rebuilding the encoder (stop()/reset() on the codec happen in its finally block)
+                Ln.w("Encoder EOS not received after forced reset, rebuilding anyway");
+                return;
+            }
+
+            if (!eos && !rebuildRequested) {
+                if (capture.hasRequest()) {
+                    rebuildRequested = handleRequestInPlace(codec);
+                    if (rebuildRequested) {
+                        rebuildDeadline = SystemClock.uptimeMillis() + REBUILD_EOS_TIMEOUT_MS;
+                    }
+                }
+                if (!rebuildRequested && capture.consumeSyncFrameRequest()) {
+                    // type 21: independent IDR request, encoder thread only, best effort (no ACK, no rebuild)
+                    requestSyncFrame(codec);
+                }
+            }
         } while (!eos);
+    }
+
+    private static void requestSyncFrame(MediaCodec codec) {
+        try {
+            Bundle params = new Bundle();
+            params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            codec.setParameters(params);
+        } catch (RuntimeException e) {
+            // Unsupported or encoder in a bad state: ignore safely
+            Ln.d("Sync frame request ignored: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Encoder thread, running encoder. Rate/sync-only requests use MediaCodec.setParameters() (no restart). Anything needing a new
+     * configuration (size, fps, rebuild flag) is put back and an EOS is signaled: the outer loop then applies it before prepare().
+     *
+     * @return true if a rebuild was triggered (do not trigger again)
+     */
+    private boolean handleRequestInPlace(MediaCodec codec) {
+        SurfaceCapture.VideoRequest req = capture.takeRequest();
+        if (req == null) {
+            return false;
+        }
+        if (!req.hasSettings) {
+            ack(req.reqId, -1);
+            return false;
+        }
+
+        boolean rebuild = (req.flags & SurfaceCapture.REQ_FLAG_REBUILD) != 0
+                || req.maxSize != capture.getCurrentMaxSize()
+                || (float) req.fps != appliedFps;
+        if (rebuild) {
+            capture.putBackRequest(req); // merged under any newer request; reset() never blocks (signalEndOfInputStream)
+            reset.reset();
+            return true;
+        }
+
+        int bitRate = req.mbps * 1_000_000;
+        boolean rateChange = bitRate != curBitRate;
+        boolean sync = (req.flags & SurfaceCapture.REQ_FLAG_SYNC) != 0;
+        if (rateChange || sync) {
+            Bundle params = new Bundle();
+            if (rateChange) {
+                params.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitRate);
+            }
+            if (sync) {
+                params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            }
+            try {
+                codec.setParameters(params);
+            } catch (RuntimeException e) {
+                // Unsupported/failed: settings retained, the client may resend with the rebuild flag as a fallback
+                Ln.w("Dynamic encoder parameters failed: " + e.getMessage());
+                ack(req.reqId, -2);
+                return false;
+            }
+            if (rateChange) {
+                curBitRate = bitRate;
+            }
+        }
+        ack(req.reqId, req.rejected ? -1 : 1);
+        return false;
     }
 
     private static MediaCodec createMediaCodec(Codec codec, String encoderName) throws IOException, ConfigurationException {

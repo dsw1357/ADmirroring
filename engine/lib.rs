@@ -19,6 +19,9 @@
 //! flow_touch/flow_key: 0 큐에 넣음, -1 세션 비활성, -2 인자 무효, -3 큐 가득(move 드롭 등).
 //! flow_stats: 0 성공, -1 널 포인터, -2 len < 12.
 //!
+//! 비디오 코덱 매직 NAR3: 모든 비디오 패킷 헤더는 32바이트 BE(원본 20 + reqId u32, fpsLimit u16, targetMbps u16, result i32).
+//! 컨트롤: type 18/19 유지, type 20(12바이트 flow_config), type 21(1바이트 자동 sync). flow_config/flow_options/flow_diag(0..=18) 참고.
+//!
 //! 상태: 오류로 끝난 세션은 flow_stop 이후에도 state=-1/error 코드를 유지하고, 다음 flow_start 때 초기화된다.
 
 mod audio;
@@ -29,8 +32,8 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -155,8 +158,30 @@ const ERR_CONTROL_IO: i32 = 14;
 const ERR_THREAD: i32 = 15;
 
 const SERVER_VERSION: &str = "3.3.3";
-const CODEC_H264: u32 = 0x4e41_5232; // NAR2 (AVC + server monotonic timestamps)
+const CODEC_H264: u32 = 0x4e41_5233; // NAR3 (AVC + 타임스탬프 + 32바이트 패킷 헤더/요청 에코)
 const STREAM_HEADER_LEN: usize = 64 + 12;
+/// 비디오 패킷 헤더(BE): pts+flags 8, length 4, emitted_us 8, reqId u32, fpsLimit u16, targetMbps u16, result i32.
+const VIDEO_HEADER_LEN: usize = 32;
+
+/// 롤링 지연 윈도: 30초, 패킷당 1샘플, 상한 16384개(240fps*30s=7200 여유 포함).
+const DELAY_WIN_MS: i64 = 30_000;
+const DELAY_WIN_CAP: usize = 16_384;
+/// P95용 정수 ms 히스토그램(0..=4095, 초과는 마지막 버킷). 정렬 없이 O(버킷) 스캔.
+const DELAY_HIST: usize = 4096;
+const P95_REFRESH_MS: i64 = 100;
+/// 연속 지연 임계값(ms): 70, 120, 150(자동 복구), 250.
+const RUN_TH: [i32; 4] = [70, 120, 150, 250];
+/// 비디오 패킷 사이 간격이 이 값(ms)을 초과하거나 시계가 거꾸로 가면 연속 구간(streak)을 모두 끊는다.
+/// 재개 직후 오래된 고지연 패킷 때문에 즉시 sync/강등이 일어나지 않게 한다(지연 윈도는 유지).
+const RUN_GAP_RESET_MS: i64 = 500;
+/// 자동 복구: 지연 >=150ms 가 이 시간 이상 지속되면 sync 요청.
+const RECOVER_SUSTAIN_MS: i32 = 200;
+const SYNC_MIN_GAP_MS: i64 = 2000;
+/// sync 요청 이후 이 시간 동안 도착하는 검증된 IDR에서 큐를 비울 수 있다.
+const RECOVER_ARM_MS: i64 = 2500;
+/// 호스트 flow_config 직후에는 자동 sync를 보내지 않는다(서버 설정과 경합 방지).
+const HOST_CFG_SETTLE_MS: i64 = 1000;
+const HOST_CFG_HOLD_MS: i64 = 4000;
 const MAX_PACKET: usize = 16 * 1024 * 1024;
 const MAX_CONFIG: usize = 64 * 1024;
 const MAX_DIM: u32 = 16384;
@@ -258,16 +283,152 @@ static FPS_LAUNCH: AtomicI32 = AtomicI32::new(0);
 static FPS_REQ: AtomicI32 = AtomicI32::new(0);
 /// 마지막으로 컨트롤 소켓에 실제 기록한 FPS 명령의 실효값. 서버의 적용 확인(ack)은 아니다.
 static FPS_SENT: AtomicI32 = AtomicI32::new(0);
+
+/// 단조 시계(ms). 프로세스 내 첫 호출 시점이 0.
+fn now_ms() -> i64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as i64
+}
+
+/// 비디오 패킷 헤더가 에코한 최신 요청 상태 + 롤링 지연 진단(패킷마다 갱신).
+struct DiagStore {
+    ack_id: AtomicI32,
+    ack_fps: AtomicI32,
+    ack_mbps: AtomicI32,
+    ack_result: AtomicI32,
+    p95: AtomicI32,
+    max: AtomicI32,
+    mean: AtomicI32,
+    run70: AtomicI32,
+    run120: AtomicI32,
+    run250: AtomicI32,
+    flushes: AtomicI32,
+}
+
+impl DiagStore {
+    const fn new() -> Self {
+        DiagStore {
+            ack_id: AtomicI32::new(0),
+            ack_fps: AtomicI32::new(0),
+            ack_mbps: AtomicI32::new(0),
+            ack_result: AtomicI32::new(0),
+            p95: AtomicI32::new(0),
+            max: AtomicI32::new(0),
+            mean: AtomicI32::new(0),
+            run70: AtomicI32::new(0),
+            run120: AtomicI32::new(0),
+            run250: AtomicI32::new(0),
+            flushes: AtomicI32::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        for a in [
+            &self.ack_id, &self.ack_fps, &self.ack_mbps, &self.ack_result, &self.p95, &self.max,
+            &self.mean, &self.run70, &self.run120, &self.run250, &self.flushes,
+        ] {
+            a.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+static DIAG: DiagStore = DiagStore::new();
+/// 마지막 비디오 패킷 수신 시각(now_ms), 없으면 -1.
+static LAST_PKT_MS: AtomicI64 = AtomicI64::new(-1);
+/// 마지막으로 큐에 넣은 flow_config 요청 id(0 = 없음)와 그 시각(없으면 -1).
+static FLOW_LAST_REQ: AtomicI32 = AtomicI32::new(0);
+static FLOW_SUBMIT_MS: AtomicI64 = AtomicI64::new(-1);
+/// flow_options: 다음 flow_start 에 반영(latest = 실험적 SurfaceTexture, automatic = 반응형 키프레임 복구).
+static OPT_LATEST: AtomicBool = AtomicBool::new(false);
+static OPT_AUTO: AtomicBool = AtomicBool::new(false);
+
+/// 헤더 에코 게시. fps/mbps/result 를 먼저 쓰고 id 를 마지막에 Release 로 저장한다.
+/// 독자는 id 를 Acquire 로 먼저 읽으면(flow_diag(5)) 부분적으로만 갱신된 ACK 를 보지 않는다.
+fn publish_ack(d: &DiagStore, m: &VideoMeta) {
+    let r = Ordering::Relaxed;
+    d.ack_fps.store(m.fps_limit as i32, r);
+    d.ack_mbps.store(m.mbps as i32, r);
+    d.ack_result.store(m.result, r);
+    d.ack_id.store(m.req_id, Ordering::Release);
+}
+
+/// (id, fps, mbps, result). id 를 Acquire 로 먼저 읽는다.
+#[cfg(test)]
+fn read_ack(d: &DiagStore) -> (i32, i32, i32, i32) {
+    let id = d.ack_id.load(Ordering::Acquire);
+    let r = Ordering::Relaxed;
+    (id, d.ack_fps.load(r), d.ack_mbps.load(r), d.ack_result.load(r))
+}
+
+/// 마지막 패킷 이후 경과 ms. 패킷이 없었다면 i32::MAX.
+fn packet_age_ms(now: i64, last: i64) -> i32 {
+    if last < 0 {
+        i32::MAX
+    } else {
+        (now - last).clamp(0, i32::MAX as i64) as i32
+    }
+}
+
+/// 30초 윈도 값: 마지막 패킷이 윈도보다 오래됐으면 윈도가 비었으므로 0.
+fn windowed(v: &AtomicI32) -> i32 {
+    let age = packet_age_ms(now_ms(), LAST_PKT_MS.load(Ordering::Relaxed));
+    if age as i64 >= DELAY_WIN_MS {
+        0
+    } else {
+        v.load(Ordering::Relaxed)
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn flow_diag(index:i32)->i32 {
+    let r = Ordering::Relaxed;
     match index {
-        0=>AUDIO.load(Ordering::Relaxed),
-        1=>DEVICE_MS.load(Ordering::Relaxed),
-        2=>LINK_MS.load(Ordering::Relaxed),
-        3=>FPS_REQ.load(Ordering::Relaxed),
-        4=>FPS_SENT.load(Ordering::Relaxed),
+        0=>AUDIO.load(r),
+        1=>DEVICE_MS.load(r),
+        2=>LINK_MS.load(r),
+        3=>FPS_REQ.load(r),
+        4=>FPS_SENT.load(r),
+        5=>DIAG.ack_id.load(Ordering::Acquire), // publish_ack 의 Release 저장과 짝: 이후 6..8 은 같은 요청 이상
+        6=>DIAG.ack_fps.load(r),
+        7=>DIAG.ack_mbps.load(r),
+        8=>DIAG.ack_result.load(r),
+        9=>VQ.depth(),
+        10=>VQ.oldest_wait_ms(Instant::now()),
+        11=>windowed(&DIAG.p95),
+        12=>DIAG.flushes.load(r),
+        13=>DIAG.run70.load(r),
+        14=>DIAG.run120.load(r),
+        15=>windowed(&DIAG.max),
+        16=>packet_age_ms(now_ms(), LAST_PKT_MS.load(r)),
+        17=>DIAG.run250.load(r),
+        18=>windowed(&DIAG.mean),
         _=>-1,
     }
+}
+
+/// 다음 flow_start 직전에 호출. latest != 0: 서버 latest_frame=true(실험적), automatic != 0: 반응형 키프레임 복구.
+#[no_mangle]
+pub extern "C" fn flow_options(latest: c_int, automatic: c_int) {
+    OPT_LATEST.store(latest != 0, Ordering::Relaxed);
+    OPT_AUTO.store(automatic != 0, Ordering::Relaxed);
+}
+
+/// 비디오 설정 요청(type 20). req 1..=i32::MAX, size 0|240..=4320, fps 0..=240, mbps 1..=50,
+/// flags bit0 = sync 프레임, bit1 = 비디오 재빌드 1회(폴백). 반환: 0 큐에 넣음, -1 세션 비활성, -2 범위 오류, -3 큐 가득.
+/// 대기 중인 이전 요청은 최신 요청으로 합쳐지며 flags 는 OR 된다.
+#[no_mangle]
+pub extern "C" fn flow_config(req: c_int, size: c_int, fps: c_int, mbps: c_int, flags: c_int) -> c_int {
+    let m = match make_flow_config(req, size, fps, mbps, flags) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    let r = ctl_submit(m);
+    if r == 0 {
+        FLOW_SUBMIT_MS.store(now_ms(), Ordering::Relaxed);
+        FLOW_LAST_REQ.store(req, Ordering::Relaxed);
+        FPS_REQ.store(fps, Ordering::Relaxed);
+    }
+    r
 }
 /// 동적 캡처/인코더 max-FPS 변경. fps 0 = 시작 시 max_fps 복원, 1..=120 = 지정값.
 /// 반환: 0 큐에 넣음, -1 세션 비활성, -2 범위 오류, -3 큐 가득.
@@ -394,10 +555,131 @@ fn parse_packet_header(b: &[u8; 12]) -> Option<PacketHeader> {
     })
 }
 
+#[derive(Default)]
 struct Packet {
     emitted:i64,
     data: Vec<u8>,
     pts: i64,
+    /// 헤더의 key 플래그.
+    key: bool,
+    /// 현재 유효한(SPS+PPS 확인된) 캐시 config. 복구 시 IDR 앞에 붙인다.
+    cfg: Option<Arc<Vec<u8>>>,
+    /// 큐 적재 시각(대기 시간 진단용).
+    t_enq: Option<Instant>,
+}
+
+/// 패킷 헤더 확장 필드(서버가 에코하는 최신 요청 상태).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct VideoMeta {
+    req_id: i32,
+    fps_limit: u16,
+    mbps: u16,
+    result: i32,
+}
+
+#[derive(Debug, PartialEq)]
+struct VideoHeader {
+    pkt: PacketHeader,
+    emitted: i64,
+    meta: VideoMeta,
+}
+
+/// 32바이트 BE 헤더. reqId 는 i32::MAX 이하, result 는 -2..=1, emitted 는 0..=i64::MAX/4.
+fn parse_video_header(b: &[u8; VIDEO_HEADER_LEN]) -> Option<VideoHeader> {
+    let h12: &[u8; 12] = (&b[0..12]).try_into().ok()?;
+    let pkt = parse_packet_header(h12)?;
+    let emitted = i64::from_be_bytes([b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19]]);
+    if !(0..=i64::MAX / 4).contains(&emitted) {
+        return None;
+    }
+    let req = be32(&b[20..24]);
+    if req > i32::MAX as u32 {
+        return None;
+    }
+    let result = i32::from_be_bytes([b[28], b[29], b[30], b[31]]);
+    if !(-2..=1).contains(&result) {
+        return None;
+    }
+    Some(VideoHeader {
+        pkt,
+        emitted,
+        meta: VideoMeta {
+            req_id: req as i32,
+            fps_limit: u16::from_be_bytes([b[24], b[25]]),
+            mbps: u16::from_be_bytes([b[26], b[27]]),
+            result,
+        },
+    })
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct NalScan {
+    sps: bool,
+    pps: bool,
+    idr: bool,
+    /// 첫 VCL(slice) NAL(type 1..=5)을 만났는지. 만나면 스캔을 멈춘다.
+    slice: bool,
+}
+
+/// Annex-B(00 00 01 / 00 00 00 01) NAL 타입 스캔. 첫 slice NAL 에서 중단하므로 대형 IDR 도 싸다.
+fn scan_nals(d: &[u8]) -> NalScan {
+    let mut s = NalScan::default();
+    let n = d.len();
+    let mut i = 0;
+    while i + 3 < n {
+        let c = d[i + 2];
+        if c > 1 {
+            i += 3;
+            continue;
+        }
+        if c == 1 && d[i] == 0 && d[i + 1] == 0 {
+            match d[i + 3] & 0x1f {
+                7 => s.sps = true,
+                8 => s.pps = true,
+                5 => {
+                    s.idr = true;
+                    s.slice = true;
+                    return s;
+                }
+                1..=4 => {
+                    s.slice = true;
+                    return s;
+                }
+                _ => {}
+            }
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    s
+}
+
+/// 독립 디코드 가능한 실제 IDR 인지 확인한다(key 플래그 + Annex-B IDR NAL).
+/// IDR 자신이 SPS+PPS 를 인라인으로 가지면 캐시 config 없이도 true(데이터 불변).
+/// 인라인 SPS/PPS 가 없으면 검증된 캐시 config 가 있을 때만 앞에 붙이고 true, 없으면 false.
+/// false 면 패킷은 변경되지 않는다.
+fn prepare_recovery_idr(p: &mut Packet) -> bool {
+    if !p.key || p.data.is_empty() {
+        return false;
+    }
+    let s = scan_nals(&p.data);
+    if !s.idr {
+        return false;
+    }
+    if s.sps && s.pps {
+        return true;
+    }
+    let cfg = match p.cfg.as_ref() {
+        Some(c) => Arc::clone(c),
+        None => return false,
+    };
+    let mut v = Vec::with_capacity(cfg.len() + p.data.len());
+    v.extend_from_slice(&cfg);
+    v.extend_from_slice(&p.data);
+    p.data = v;
+    true
 }
 
 #[derive(Debug, PartialEq)]
@@ -448,20 +730,33 @@ fn read_part<R: Read>(r: &mut R, buf: &mut [u8], stop: &AtomicBool) -> Result<()
 }
 
 /// 패킷 스트림을 읽어 sink로 전달한다. config 패킷은 보관했다가 다음 미디어 패킷 앞에 붙인다.
-/// sink가 false를 반환하면(중단) Err(0).
+/// sink가 false를 반환하면(중단) Err(0). 테스트 전용 래퍼.
+#[cfg(test)]
 fn pump<R: Read>(
     r: &mut R,
     stop: &AtomicBool,
     sink: &mut dyn FnMut(Packet) -> bool,
 ) -> Result<(), i32> {
+    pump_meta(r, stop, &mut |_m: &VideoMeta| {}, sink)
+}
+
+/// pump + 모든 패킷(config/빈 패킷 포함)의 헤더 에코(VideoMeta)를 on_meta 로 전달한다.
+/// 유효한 SPS+PPS config 는 현재 config 로 캐시되어 각 Packet.cfg 에 공유된다.
+fn pump_meta<R: Read>(
+    r: &mut R,
+    stop: &AtomicBool,
+    on_meta: &mut dyn FnMut(&VideoMeta),
+    sink: &mut dyn FnMut(Packet) -> bool,
+) -> Result<(), i32> {
     let mut cfg: Vec<u8> = Vec::new();
+    let mut active: Option<Arc<Vec<u8>>> = None;
     loop {
-        let mut hb = [0u8; 12];
+        let mut hb = [0u8; VIDEO_HEADER_LEN];
         read_part(r, &mut hb, stop)?;
-        let h = parse_packet_header(&hb).ok_or(ERR_PROTOCOL)?;
-        let mut tb=[0u8;8]; read_part(r,&mut tb,stop)?;
-        let emitted=i64::from_be_bytes(tb);
-        if !(0..=i64::MAX/4).contains(&emitted){return Err(ERR_PROTOCOL);}
+        let vh = parse_video_header(&hb).ok_or(ERR_PROTOCOL)?;
+        on_meta(&vh.meta);
+        let h = vh.pkt;
+        let emitted = vh.emitted;
         if h.size == 0 {
             continue;
         }
@@ -472,6 +767,8 @@ fn pump<R: Read>(
             cfg.clear();
             cfg.resize(h.size, 0);
             read_part(r, &mut cfg, stop)?;
+            let s = scan_nals(&cfg);
+            active = if s.sps && s.pps { Some(Arc::new(cfg.clone())) } else { None };
             continue;
         }
         let off = cfg.len();
@@ -480,7 +777,7 @@ fn pump<R: Read>(
         data.resize(off + h.size, 0);
         read_part(r, &mut data[off..], stop)?;
         cfg.clear();
-        if !sink(Packet { data, pts: h.pts, emitted }) {
+        if !sink(Packet { data, pts: h.pts, emitted, key: h.key, cfg: active.clone(), t_enq: None }) {
             return Err(0);
         }
     }
@@ -509,6 +806,236 @@ impl DelayTracker {
     }
 }
 
+fn hist_bucket(d: i32) -> usize {
+    (d.max(0) as usize).min(DELAY_HIST - 1)
+}
+
+/// 최근 30초 상대 지연 샘플(패킷당 1개)의 유한 윈도.
+/// 합계/히스토그램/단조 max 큐를 증분 갱신하므로 프레임마다 재정렬하지 않는다.
+struct DelayWindow {
+    ring: VecDeque<(i64, i32)>,
+    /// ring 맨 앞 샘플의 일련번호.
+    base_seq: u64,
+    /// 슬라이딩 윈도 최대값용 단조 감소 큐 (일련번호, 값).
+    maxq: VecDeque<(u64, i32)>,
+    hist: Vec<u32>,
+    sum: i64,
+}
+
+impl DelayWindow {
+    fn new() -> Self {
+        DelayWindow {
+            ring: VecDeque::with_capacity(1024),
+            base_seq: 0,
+            maxq: VecDeque::with_capacity(64),
+            hist: vec![0; DELAY_HIST],
+            sum: 0,
+        }
+    }
+
+    fn evict_front(&mut self) {
+        if let Some((_, d)) = self.ring.pop_front() {
+            self.sum -= d as i64;
+            self.hist[hist_bucket(d)] -= 1;
+            if self.maxq.front().map_or(false, |&(s, _)| s == self.base_seq) {
+                self.maxq.pop_front();
+            }
+            self.base_seq += 1;
+        }
+    }
+
+    /// now_ms 기준 30초보다 오래된 샘플 제거.
+    fn expire(&mut self, now: i64) {
+        while let Some(&(t, _)) = self.ring.front() {
+            if now - t >= DELAY_WIN_MS {
+                self.evict_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn push(&mut self, now: i64, d: i32) {
+        let d = d.max(0);
+        self.expire(now);
+        if self.ring.len() >= DELAY_WIN_CAP {
+            self.evict_front();
+        }
+        let seq = self.base_seq + self.ring.len() as u64;
+        while self.maxq.back().map_or(false, |&(_, v)| v <= d) {
+            self.maxq.pop_back();
+        }
+        self.maxq.push_back((seq, d));
+        self.ring.push_back((now, d));
+        self.sum += d as i64;
+        self.hist[hist_bucket(d)] += 1;
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.ring.len()
+    }
+
+    fn max(&self) -> i32 {
+        self.maxq.front().map_or(0, |&(_, v)| v)
+    }
+
+    fn mean(&self) -> i32 {
+        if self.ring.is_empty() {
+            0
+        } else {
+            (self.sum / self.ring.len() as i64) as i32
+        }
+    }
+
+    /// nearest-rank P95 (정수 ms, 4095 상한 버킷). 히스토그램 스캔이라 정렬이 없다.
+    fn p95(&self) -> i32 {
+        let n = self.ring.len() as u64;
+        if n == 0 {
+            return 0;
+        }
+        let rank = (n * 95 + 99) / 100;
+        let mut acc = 0u64;
+        for (i, &c) in self.hist.iter().enumerate() {
+            acc += c as u64;
+            if acc >= rank {
+                return i as i32;
+            }
+        }
+        (DELAY_HIST - 1) as i32
+    }
+}
+
+/// 임계값별 "연속으로 >= 임계값" 구간의 시작 시각.
+struct RunTracker {
+    since: [Option<i64>; 4],
+    /// 마지막 샘플 시각. 간격 > RUN_GAP_RESET_MS 이거나 시간 역행이면 streak 를 끊는다.
+    last: Option<i64>,
+}
+
+impl RunTracker {
+    fn new() -> Self {
+        RunTracker { since: [None; 4], last: None }
+    }
+
+    fn update(&mut self, now: i64, d: i32) {
+        if let Some(l) = self.last {
+            if now < l || now.saturating_sub(l) > RUN_GAP_RESET_MS {
+                self.since = [None; 4];
+            }
+        }
+        self.last = Some(now);
+        for (i, th) in RUN_TH.iter().enumerate() {
+            if d >= *th {
+                if self.since[i].is_none() {
+                    self.since[i] = Some(now);
+                }
+            } else {
+                self.since[i] = None;
+            }
+        }
+    }
+
+    fn dur(&self, i: usize, now: i64) -> i32 {
+        self.since[i].map_or(0, |s| (now - s).clamp(0, i32::MAX as i64) as i32)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DelaySnap {
+    p95: i32,
+    max: i32,
+    mean: i32,
+    run70: i32,
+    run120: i32,
+    run150: i32,
+    run250: i32,
+}
+
+/// 윈도 + 연속 구간 추적 + P95 캐시(P95_REFRESH_MS 마다 재계산).
+struct DelayMonitor {
+    win: DelayWindow,
+    runs: RunTracker,
+    p95: i32,
+    p95_at: Option<i64>,
+}
+
+impl DelayMonitor {
+    fn new() -> Self {
+        DelayMonitor { win: DelayWindow::new(), runs: RunTracker::new(), p95: 0, p95_at: None }
+    }
+
+    fn sample(&mut self, now: i64, d: i32) -> DelaySnap {
+        self.win.push(now, d);
+        self.runs.update(now, d);
+        if self.p95_at.map_or(true, |t| now < t || now - t >= P95_REFRESH_MS) {
+            self.p95 = self.win.p95();
+            self.p95_at = Some(now);
+        }
+        DelaySnap {
+            p95: self.p95,
+            max: self.win.max(),
+            mean: self.win.mean(),
+            run70: self.runs.dur(0, now),
+            run120: self.runs.dur(1, now),
+            run150: self.runs.dur(2, now),
+            run250: self.runs.dur(3, now),
+        }
+    }
+}
+
+fn publish_delay(s: &DelaySnap) {
+    let r = Ordering::Relaxed;
+    DIAG.p95.store(s.p95, r);
+    DIAG.max.store(s.max, r);
+    DIAG.mean.store(s.mean, r);
+    DIAG.run70.store(s.run70, r);
+    DIAG.run120.store(s.run120, r);
+    DIAG.run250.store(s.run250, r);
+}
+
+/// 호스트 flow_config 가 서버에 적용되는 중인지: 제출 직후 SETTLE 동안, 또는 ack 가 아직 최신 id 와
+/// 다르면 HOLD 까지. 이때는 자동 sync 를 보내지 않는다(설정 경합 방지).
+fn host_cfg_busy(last_req: i32, ack_id: i32, submit_ms: i64, now: i64) -> bool {
+    if last_req == 0 || submit_ms < 0 {
+        return false;
+    }
+    let el = now - submit_ms;
+    el < HOST_CFG_SETTLE_MS || (ack_id != last_req && el < HOST_CFG_HOLD_MS)
+}
+
+/// 반응형 키프레임 복구 판단(순수 상태기계, 대기/busy-wait 없음: 패킷 도착 시에만 평가).
+struct Recovery {
+    enabled: bool,
+    last_sync: Option<i64>,
+    armed_until: i64,
+}
+
+impl Recovery {
+    fn new(enabled: bool) -> Self {
+        Recovery { enabled, last_sync: None, armed_until: i64::MIN }
+    }
+
+    /// 지연 >=150ms 가 RECOVER_SUSTAIN_MS 이상 지속되고 마지막 sync 로부터 2초 이상 지났으며
+    /// 호스트 설정이 진행 중이 아니면 true(= type 21 요청 필요).
+    fn want_sync(&mut self, now: i64, run150: i32, host_busy: bool) -> bool {
+        if !self.enabled || host_busy || run150 < RECOVER_SUSTAIN_MS {
+            return false;
+        }
+        if self.last_sync.map_or(false, |t| now - t < SYNC_MIN_GAP_MS) {
+            return false;
+        }
+        self.last_sync = Some(now);
+        self.armed_until = now + RECOVER_ARM_MS;
+        true
+    }
+
+    /// 검증된 IDR 에서 큐를 비워도 되는 상황: sync 요청 직후 또는 지연이 여전히 지속 중.
+    fn flush_allowed(&self, now: i64, run150: i32) -> bool {
+        self.enabled && (now < self.armed_until || run150 >= RECOVER_SUSTAIN_MS)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 비디오 큐 (패킷 수/바이트 모두 상한, 가득 차면 읽기 측이 대기 -> TCP 역압)
 // ---------------------------------------------------------------------------
@@ -534,7 +1061,7 @@ impl VideoQueue {
     }
 
     /// 공간이 생길 때까지 대기. stop이면 false.
-    fn push(&self, p: Packet, stop: &AtomicBool) -> bool {
+    fn push(&self, mut p: Packet, stop: &AtomicBool) -> bool {
         let mut g = lock(&self.inner);
         loop {
             if stop.load(Ordering::SeqCst) {
@@ -549,11 +1076,43 @@ impl VideoQueue {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+        p.t_enq = Some(Instant::now());
         g.bytes += p.data.len();
         g.q.push_back(p);
         drop(g);
         self.not_empty.notify_one();
         true
+    }
+
+    /// 복구 전용: 검증된 IDR(독립 디코드 가능, SPS/PPS 포함)을 대기 없이 넣으면서 더 오래된 대기 패킷을
+    /// 모두 버린다. 가득 찬 백로그에서도 블로킹하지 않는다(데드락 없음). stop 이면 None, 아니면 버린 개수.
+    fn push_flush(&self, mut p: Packet, stop: &AtomicBool) -> Option<usize> {
+        let mut g = lock(&self.inner);
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        p.t_enq = Some(Instant::now());
+        let dropped = g.q.len();
+        g.q.clear();
+        g.bytes = p.data.len();
+        g.q.push_back(p);
+        drop(g);
+        self.not_empty.notify_one();
+        self.not_full.notify_all();
+        Some(dropped)
+    }
+
+    /// 압축(디코드 전) 큐 깊이.
+    fn depth(&self) -> i32 {
+        lock(&self.inner).q.len().min(i32::MAX as usize) as i32
+    }
+
+    /// 가장 오래 기다린 패킷의 대기 ms (없으면 0).
+    fn oldest_wait_ms(&self, now: Instant) -> i32 {
+        let g = lock(&self.inner);
+        g.q.front()
+            .and_then(|p| p.t_enq)
+            .map_or(0, |t| now.saturating_duration_since(t).as_millis().min(i32::MAX as u128) as i32)
     }
 
     /// (패킷, 꺼낸 뒤 남은 개수). stop이면 None.
@@ -597,7 +1156,7 @@ pub extern "C" fn flow_redraw() {
     if STATS.state.load(Ordering::Relaxed)!=2 || STOP.load(Ordering::Relaxed) { return; }
     let mut g=lock(&VQ.inner);
     if g.q.is_empty() {
-        g.q.push_back(Packet{data:Vec::new(), pts:0,emitted:0});
+        g.q.push_back(Packet{data:Vec::new(), pts:0,emitted:0, ..Packet::default()});
         VQ.not_empty.notify_one();
     }
 }
@@ -669,9 +1228,36 @@ enum Ctl {
     Resize(u16),
     /// 서버 type 19: u16 BE fps (0 = 시작값 복원).
     CaptureFps(u16),
+    /// 서버 type 20 (12바이트): reqId u32, maxSize u16, fps u16, Mbps u16, flags u8 (bit0 sync, bit1 재빌드 1회).
+    Flow { req: u32, size: u16, fps: u16, mbps: u16, flags: u8 },
+    /// 서버 type 21 (1바이트, 파라미터 없음): 엔진 자동 복구용 sync 프레임 요청. type 20 과 독립.
+    Sync,
 }
 
 const FPS_MAX: i32 = 120;
+
+fn make_flow_config(req: i32, size: i32, fps: i32, mbps: i32, flags: i32) -> Result<Ctl, i32> {
+    if req < 1
+        || !(size == 0 || (240..=4320).contains(&size))
+        || !(0..=240).contains(&fps)
+        || !(1..=50).contains(&mbps)
+        || !(0..=3).contains(&flags)
+    {
+        return Err(-2);
+    }
+    Ok(Ctl::Flow { req: req as u32, size: size as u16, fps: fps as u16, mbps: mbps as u16, flags: flags as u8 })
+}
+
+fn encode_flow(req: u32, size: u16, fps: u16, mbps: u16, flags: u8) -> [u8; 12] {
+    let mut b = [0u8; 12];
+    b[0] = 20;
+    b[1..5].copy_from_slice(&req.to_be_bytes());
+    b[5..7].copy_from_slice(&size.to_be_bytes());
+    b[7..9].copy_from_slice(&fps.to_be_bytes());
+    b[9..11].copy_from_slice(&mbps.to_be_bytes());
+    b[11] = flags;
+    b
+}
 
 /// 와이어 값 -> 서버가 적용하게 될 실효 FPS (0 = 시작값 복원, 시작값 0은 무제한).
 fn effective_fps(wire: u16, launch: i32) -> i32 {
@@ -719,6 +1305,8 @@ fn write_ctl<W: Write>(out: &mut W, m: &Ctl) -> io::Result<()> {
         Ctl::Tap { id,x,y,w,h } => { out.write_all(&encode_touch(0,id,x,y,w,h))?; out.write_all(&encode_touch(1,id,x,y,w,h)) },
         Ctl::Resize(n) => out.write_all(&[18,(n>>8) as u8,n as u8]),
         Ctl::CaptureFps(n) => out.write_all(&[19,(n>>8) as u8,n as u8]),
+        Ctl::Flow { req, size, fps, mbps, flags } => out.write_all(&encode_flow(req, size, fps, mbps, flags)),
+        Ctl::Sync => out.write_all(&[21]),
         Ctl::Power(on) => out.write_all(&[10, on as u8]),
     }
 }
@@ -774,6 +1362,22 @@ impl CtlQueue {
                 *slot = m;
                 drop(g);
                 self.cv.notify_one();
+                return 0;
+            }
+        }
+        // 대기 중인 type 20 요청은 최신 설정으로 합치되 flags(sync/재빌드)는 OR 하여 유실을 막는다.
+        if let Ctl::Flow { req, size, fps, mbps, flags } = m {
+            if let Some(slot) = g.iter_mut().find(|c| matches!(c, Ctl::Flow { .. })) {
+                let old = if let Ctl::Flow { flags: f, .. } = *slot { f } else { 0 };
+                *slot = Ctl::Flow { req, size, fps, mbps, flags: old | flags };
+                drop(g);
+                self.cv.notify_one();
+                return 0;
+            }
+        }
+        // 자동 복구 sync(type 21)는 대기 중이면 중복 적재하지 않는다.
+        if let Ctl::Sync = m {
+            if g.iter().any(|c| matches!(c, Ctl::Sync)) {
                 return 0;
             }
         }
@@ -872,6 +1476,7 @@ impl CtlState {
             Ctl::Tap{..}|Ctl::MacroTouch{..}|Ctl::ReleaseMacro(_) => unreachable!(),
             Ctl::Resize(_) => {},
             Ctl::CaptureFps(_) => {},
+            Ctl::Flow { .. } | Ctl::Sync => {},
             Ctl::Power(on) => self.screen_off = !on,
         }
         Ok(())
@@ -917,6 +1522,9 @@ fn control_loop(s: &mut TcpStream, drained: &AtomicBool, screenoff: bool) -> Res
             }
             if let Ctl::CaptureFps(n) = m {
                 FPS_SENT.store(effective_fps(n, FPS_LAUNCH.load(Ordering::Relaxed)), Ordering::Relaxed);
+            }
+            if let Ctl::Flow { fps, .. } = m {
+                FPS_SENT.store(fps as i32, Ordering::Relaxed);
             }
         }
     }
@@ -1086,7 +1694,7 @@ fn remote_path(scid: u32) -> String {
 }
 
 /// `adb shell` 인자. 장치 쉘이 공백으로 합치므로 모든 값은 검증된 안전 문자만 포함하며 따옴표를 쓰지 않는다.
-fn server_args(serial: &str, remote: &str, scid: u32, mbps: u32, size: u32, fps: u32,with_audio:bool) -> Vec<String> {
+fn server_args(serial: &str, remote: &str, scid: u32, mbps: u32, size: u32, fps: u32,with_audio:bool,latest_frame:bool) -> Vec<String> {
     let mut v: Vec<String> = vec![
         "-s".into(),
         serial.into(),
@@ -1111,6 +1719,10 @@ fn server_args(serial: &str, remote: &str, scid: u32, mbps: u32, size: u32, fps:
     if fps > 0 {
         v.push(format!("max_fps={}", fps));
     }
+    // 실험적 옵션: 기본(false)에서는 인자를 보내지 않는다.
+    if latest_frame {
+        v.push("latest_frame=true".into());
+    }
     v.push("clipboard_autosync=false".into());
     v.push("power_on=false".into());
     v.push("cleanup=false".into());
@@ -1132,6 +1744,10 @@ struct Config {
     software: bool,
     screenoff: bool,
     with_audio: bool,
+    /// 서버 latest_frame=true (실험적 SurfaceTexture).
+    latest: bool,
+    /// 반응형 키프레임 복구.
+    auto_recover: bool,
 }
 
 fn session_main(cfg: Config) {
@@ -1200,7 +1816,7 @@ fn run_session(cfg: &Config) -> Result<(), i32> {
     adb_step(&cfg.adb, &["-s", serial, "reverse", &reverse_name, &tcp], REVERSE_TIMEOUT, ERR_REVERSE)?;
 
     // 3) 서버 실행 (자신의 adb shell 자식만 보관)
-    let sargs = server_args(serial, &remote, scid, cfg.mbps, cfg.size, cfg.fps, cfg.with_audio);
+    let sargs = server_args(serial, &remote, scid, cfg.mbps, cfg.size, cfg.fps, cfg.with_audio, cfg.latest);
     let sargs_ref: Vec<&str> = sargs.iter().map(|s| s.as_str()).collect();
     if STOP.load(Ordering::SeqCst) {
         return Err(0);
@@ -1277,16 +1893,48 @@ fn run_session(cfg: &Config) -> Result<(), i32> {
     let mut delay = DelayTracker::new();
     let mut device = DelayTracker::new();
     let mut link = DelayTracker::new();
-    let mut sink = |p: Packet| -> bool {
+    let mut monitor = DelayMonitor::new();
+    let mut recovery = Recovery::new(cfg.auto_recover);
+    // 모든 패킷(config 포함)의 헤더 에코를 진단에 반영한다.
+    let mut on_meta = |m: &VideoMeta| publish_ack(&DIAG, m);
+    let mut sink = |mut p: Packet| -> bool {
         let arrival = start.elapsed().as_micros() as i64;
         DEVICE_MS.store(device.update(p.emitted,p.pts),Ordering::Relaxed);
         LINK_MS.store(link.update(arrival,p.emitted),Ordering::Relaxed);
-        STATS.delay_ms.store(delay.update(arrival, p.pts), Ordering::Relaxed);
+        let d = delay.update(arrival, p.pts);
+        STATS.delay_ms.store(d, Ordering::Relaxed);
+        let now = now_ms();
+        let snap = monitor.sample(now, d);
+        publish_delay(&snap);
+        LAST_PKT_MS.store(now, Ordering::Relaxed);
         STATS.received.fetch_add(1, Ordering::Relaxed);
+        if recovery.enabled {
+            let busy = host_cfg_busy(
+                FLOW_LAST_REQ.load(Ordering::Relaxed),
+                DIAG.ack_id.load(Ordering::Acquire),
+                FLOW_SUBMIT_MS.load(Ordering::Relaxed),
+                now,
+            );
+            if recovery.want_sync(now, snap.run150, busy) {
+                let _ = ctl_submit(Ctl::Sync);
+            }
+            // 검증된 IDR 에서만 오래된 대기 패킷을 버린다(추측성 inter 프레임 드롭 금지).
+            if recovery.flush_allowed(now, snap.run150) && prepare_recovery_idr(&mut p) {
+                return match VQ.push_flush(p, &STOP) {
+                    Some(n) => {
+                        if n > 0 {
+                            DIAG.flushes.fetch_add(1, Ordering::Relaxed);
+                        }
+                        true
+                    }
+                    None => false,
+                };
+            }
+        }
         VQ.push(p, &STOP)
     };
     if !STOP.load(Ordering::SeqCst) {
-        if let Err(c) = pump(&mut video, &STOP, &mut sink) {
+        if let Err(c) = pump_meta(&mut video, &STOP, &mut on_meta, &mut sink) {
             if c != 0 {
                 fail(c);
             }
@@ -1385,6 +2033,10 @@ pub unsafe extern "C" fn flow_start(
         AUDIO.store(if with_audio!=0{1}else{0},Ordering::Relaxed);
         DEVICE_MS.store(0,Ordering::Relaxed);LINK_MS.store(0,Ordering::Relaxed);
         FPS_LAUNCH.store(fps,Ordering::Relaxed);FPS_REQ.store(fps,Ordering::Relaxed);FPS_SENT.store(fps,Ordering::Relaxed);
+        DIAG.reset();
+        LAST_PKT_MS.store(-1,Ordering::Relaxed);
+        FLOW_LAST_REQ.store(0,Ordering::Relaxed);
+        FLOW_SUBMIT_MS.store(-1,Ordering::Relaxed);
         STATS.reset();
         STATS.state.store(1, Ordering::SeqCst);
         VQ.clear();
@@ -1401,6 +2053,8 @@ pub unsafe extern "C" fn flow_start(
             software: software == 1,
             screenoff: screenoff == 1,
             with_audio: with_audio!=0,
+            latest: OPT_LATEST.load(Ordering::Relaxed),
+            auto_recover: OPT_AUTO.load(Ordering::Relaxed),
         };
         match spawn_named("flow-session", move || session_main(cfg)) {
             Some(h) => {
@@ -1528,11 +2182,11 @@ mod tests {
     #[test]
     fn pump_prepends_config_to_next_packet_only() {
         let mut s = Vec::new();
-        s.extend(pkt_hdr(1 << 63, 5)); s.extend(100i64.to_be_bytes());
+        s.extend(pkt_hdr(1 << 63, 5)); s.extend(100i64.to_be_bytes()); s.extend([0u8; 12]);
         s.extend([0, 0, 0, 1, 0x67]);
-        s.extend(pkt_hdr(1000, 3)); s.extend(1200i64.to_be_bytes());
+        s.extend(pkt_hdr(1000, 3)); s.extend(1200i64.to_be_bytes()); s.extend([0u8; 12]);
         s.extend([1, 2, 3]);
-        s.extend(pkt_hdr((1u64 << 62) | 2000, 2)); s.extend(2300i64.to_be_bytes());
+        s.extend(pkt_hdr((1u64 << 62) | 2000, 2)); s.extend(2300i64.to_be_bytes()); s.extend([0u8; 12]);
         s.extend([4, 5]);
         let mut c = Cursor::new(s);
         let stop = AtomicBool::new(false);
@@ -1552,7 +2206,7 @@ mod tests {
     #[test]
     fn pump_rejects_oversize_config() {
         let mut s = pkt_hdr(1 << 63, (MAX_CONFIG + 1) as u32);
-        s.extend(vec![0u8; 8]);
+        s.extend(vec![0u8; 20]);
         let stop = AtomicBool::new(false);
         let r = pump(&mut Cursor::new(s), &stop, &mut |_p: Packet| true);
         assert_eq!(r, Err(ERR_PROTOCOL));
@@ -1807,10 +2461,10 @@ mod tests {
         let q = Arc::new(VideoQueue::new());
         let stop = Arc::new(AtomicBool::new(false));
         for i in 0..VQ_MAX_PACKETS {
-            assert!(q.push(Packet { data: vec![0; 10], emitted:0, pts: i as i64 }, &stop));
+            assert!(q.push(Packet { data: vec![0; 10], emitted:0, pts: i as i64, ..Packet::default() }, &stop));
         }
         let (q2, s2) = (q.clone(), stop.clone());
-        let t = thread::spawn(move || q2.push(Packet { data: vec![0; 10], emitted:0, pts: 99 }, &s2));
+        let t = thread::spawn(move || q2.push(Packet { data: vec![0; 10], emitted:0, pts: 99, ..Packet::default() }, &s2));
         thread::sleep(Duration::from_millis(150));
         let (p, remaining) = q.pop(&stop).unwrap();
         assert_eq!(p.pts, 0);
@@ -1818,7 +2472,7 @@ mod tests {
         assert!(t.join().unwrap()); // 공간이 생겨 대기하던 push 성공
 
         let (q3, s3) = (q.clone(), stop.clone());
-        let t = thread::spawn(move || q3.push(Packet { data: vec![0; 10], emitted:0, pts: 100 }, &s3));
+        let t = thread::spawn(move || q3.push(Packet { data: vec![0; 10], emitted:0, pts: 100, ..Packet::default() }, &s3));
         thread::sleep(Duration::from_millis(150));
         stop.store(true, Ordering::SeqCst);
         assert!(!t.join().unwrap());
@@ -1827,7 +2481,7 @@ mod tests {
 
     #[test]
     fn server_args_are_unquoted_and_complete() {
-        let a = server_args("emulator-5554", "/data/local/tmp/x.jar", 0x1234abc, 8, 1280, 60,true);
+        let a = server_args("emulator-5554", "/data/local/tmp/x.jar", 0x1234abc, 8, 1280, 60,true,false);
         assert!(a.contains(&"audio=true".to_string()));
         assert!(a.iter().all(|s| !s.contains('"') && !s.contains('\'') && !s.contains(' ')));
         assert_eq!(&a[..3], &["-s", "emulator-5554", "shell"]);
@@ -1837,7 +2491,11 @@ mod tests {
         assert!(a.contains(&"max_size=1280".to_string()));
         assert!(a.contains(&"max_fps=60".to_string()));
         assert!(a.contains(&"cleanup=false".to_string()));
-        let b = server_args("s", "/r.jar", 1, 4, 0, 0,false);
+        assert!(!a.iter().any(|s| s.starts_with("latest_frame")));
+        let l = server_args("s", "/r.jar", 1, 4, 0, 0, false, true);
+        assert!(l.contains(&"latest_frame=true".to_string()));
+        assert!(l.iter().all(|s| !s.contains(' ')));
+        let b = server_args("s", "/r.jar", 1, 4, 0, 0,false,false);
         assert!(b.contains(&"audio=false".to_string()));
         assert!(!b.iter().any(|s| s.starts_with("max_size") || s.starts_with("max_fps")));
     }
@@ -1884,5 +2542,606 @@ mod tests {
         let mut d = [0i32; 4];
         assert_eq!(unsafe { flow_stats(d.as_mut_ptr(), 4) }, -2);
         assert_eq!(unsafe { flow_stats(std::ptr::null_mut(), 12) }, -1);
+    }
+
+    // ---- NAR3 헤더/메타데이터 -------------------------------------------------
+
+    const CFG: [u8; 16] = [0, 0, 0, 1, 0x67, 0x42, 0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80];
+    const IDR: [u8; 8] = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0];
+    const PFRAME: [u8; 7] = [0, 0, 0, 1, 0x41, 0x9a, 0];
+
+    fn vhdr(flags: u64, size: u32, emitted: i64, req: u32, fps: u16, mbps: u16, result: i32) -> Vec<u8> {
+        let mut v = pkt_hdr(flags, size);
+        v.extend(emitted.to_be_bytes());
+        v.extend(req.to_be_bytes());
+        v.extend(fps.to_be_bytes());
+        v.extend(mbps.to_be_bytes());
+        v.extend(result.to_be_bytes());
+        assert_eq!(v.len(), VIDEO_HEADER_LEN);
+        v
+    }
+
+    fn keypkt(cfg: bool) -> Packet {
+        let mut d = Vec::new();
+        if cfg {
+            d.extend_from_slice(&CFG);
+        }
+        d.extend_from_slice(&IDR);
+        Packet { data: d, key: true, cfg: Some(Arc::new(CFG.to_vec())), ..Packet::default() }
+    }
+
+    #[test]
+    fn codec_magic_is_nar3() {
+        assert_eq!(CODEC_H264, 0x4e41_5233);
+        let mut b = [0u8; STREAM_HEADER_LEN];
+        b[64..68].copy_from_slice(&0x4e41_5232u32.to_be_bytes());
+        b[68..72].copy_from_slice(&720u32.to_be_bytes());
+        b[72..76].copy_from_slice(&1280u32.to_be_bytes());
+        assert!(parse_stream_header(&b).is_none()); // NAR2 거부
+        b[64..68].copy_from_slice(b"NAR3");
+        assert!(parse_stream_header(&b).is_some());
+    }
+
+    #[test]
+    fn video_header_32_bytes_big_endian() {
+        let b = vhdr((1u64 << 62) | 777, 100, 9_000_000, 0x0102_0304, 0x0140, 0x0008, 1);
+        let h = parse_video_header(b.as_slice().try_into().unwrap()).unwrap();
+        assert_eq!(h.pkt, PacketHeader { pts: 777, config: false, key: true, size: 100 });
+        assert_eq!(h.emitted, 9_000_000);
+        assert_eq!(h.meta, VideoMeta { req_id: 0x0102_0304, fps_limit: 320, mbps: 8, result: 1 });
+        // 거절/미지원 결과와 초기값
+        for r in [0, -1, -2] {
+            let b = vhdr(0, 1, 0, 3, 60, 8, r);
+            assert_eq!(parse_video_header(b.as_slice().try_into().unwrap()).unwrap().meta.result, r);
+        }
+        // 위반: result 범위, reqId > INT_MAX, 음수 emitted, 과대 길이
+        for bad in [
+            vhdr(0, 1, 0, 1, 0, 1, 2),
+            vhdr(0, 1, 0, 1, 0, 1, -3),
+            vhdr(0, 1, 0, 0x8000_0000, 0, 1, 0),
+            vhdr(0, 1, -1, 1, 0, 1, 0),
+            vhdr(0, (MAX_PACKET + 1) as u32, 0, 1, 0, 1, 0),
+        ] {
+            assert!(parse_video_header(bad.as_slice().try_into().unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn pump_reports_meta_for_every_packet_and_caches_config() {
+        let mut s = Vec::new();
+        s.extend(vhdr(1 << 63, CFG.len() as u32, 10, 5, 60, 8, 1));
+        s.extend(CFG);
+        s.extend(vhdr(0, 0, 11, 6, 60, 8, -1)); // 빈 패킷도 에코는 갱신
+        s.extend(vhdr((1u64 << 62) | 1, IDR.len() as u32, 12, 7, 30, 6, 1));
+        s.extend(IDR);
+        s.extend(vhdr(2, PFRAME.len() as u32, 13, 7, 30, 6, 1));
+        s.extend(PFRAME);
+        let stop = AtomicBool::new(false);
+        let mut metas: Vec<VideoMeta> = Vec::new();
+        let mut got: Vec<Packet> = Vec::new();
+        let r = pump_meta(
+            &mut Cursor::new(s),
+            &stop,
+            &mut |m: &VideoMeta| metas.push(*m),
+            &mut |p: Packet| {
+                got.push(p);
+                true
+            },
+        );
+        assert_eq!(r, Err(ERR_STREAM));
+        assert_eq!(metas.len(), 4);
+        assert_eq!(metas[0], VideoMeta { req_id: 5, fps_limit: 60, mbps: 8, result: 1 });
+        assert_eq!(metas[1].result, -1); // 거절 후에도 값은 그대로 전달(최신 상태 에코)
+        assert_eq!(metas[3], VideoMeta { req_id: 7, fps_limit: 30, mbps: 6, result: 1 });
+        assert_eq!(got.len(), 2);
+        assert!(got[0].key && !got[1].key);
+        assert_eq!(got[0].cfg.as_deref().map(|v| v.as_slice()), Some(&CFG[..]));
+        assert_eq!(got[1].cfg.as_deref().map(|v| v.as_slice()), Some(&CFG[..]));
+        // config 는 첫 패킷에만 붙는다
+        assert_eq!(&got[0].data[..CFG.len()], &CFG[..]);
+        assert_eq!(got[1].data, PFRAME.to_vec());
+    }
+
+    #[test]
+    fn pump_drops_cached_config_when_new_config_lacks_sps_pps() {
+        let mut s = Vec::new();
+        s.extend(vhdr(1 << 63, CFG.len() as u32, 0, 1, 0, 1, 0));
+        s.extend(CFG);
+        s.extend(vhdr(1 << 63, 4, 0, 1, 0, 1, 0));
+        s.extend([0, 0, 0, 1]);
+        s.extend(vhdr(1 << 62, PFRAME.len() as u32, 0, 1, 0, 1, 0));
+        s.extend(PFRAME);
+        let stop = AtomicBool::new(false);
+        let mut got: Vec<Packet> = Vec::new();
+        let _ = pump(&mut Cursor::new(s), &stop, &mut |p: Packet| {
+            got.push(p);
+            true
+        });
+        assert_eq!(got.len(), 1);
+        assert!(got[0].cfg.is_none());
+    }
+
+    #[test]
+    fn pump_rejects_bad_header_fields() {
+        let stop = AtomicBool::new(false);
+        let s = vhdr(0, 1, 0, 1, 0, 1, 5);
+        assert_eq!(pump(&mut Cursor::new(s), &stop, &mut |_p: Packet| true), Err(ERR_PROTOCOL));
+        let s = vhdr(0, 1, 0, 0xFFFF_FFFF, 0, 1, 0);
+        assert_eq!(pump(&mut Cursor::new(s), &stop, &mut |_p: Packet| true), Err(ERR_PROTOCOL));
+    }
+
+    // ---- 컨트롤 type 20/21 ----------------------------------------------------
+
+    #[test]
+    fn flow_config_wire_format() {
+        let mut b = Vec::new();
+        write_ctl(&mut b, &Ctl::Flow { req: 0x0102_0304, size: 1280, fps: 60, mbps: 8, flags: 3 }).unwrap();
+        assert_eq!(b, [20, 1, 2, 3, 4, 0x05, 0x00, 0, 60, 0, 8, 3]);
+        assert_eq!(b.len(), 12);
+        let mut b = Vec::new();
+        write_ctl(&mut b, &Ctl::Flow { req: i32::MAX as u32, size: 0, fps: 0, mbps: 50, flags: 0 }).unwrap();
+        assert_eq!(b, [20, 0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 50, 0]);
+        let mut b = Vec::new();
+        write_ctl(&mut b, &Ctl::Sync).unwrap();
+        assert_eq!(b, [21]);
+        // 기존 type 18/19 불변
+        let mut b = Vec::new();
+        write_ctl(&mut b, &Ctl::Resize(1080)).unwrap();
+        write_ctl(&mut b, &Ctl::CaptureFps(90)).unwrap();
+        assert_eq!(b, [18, 4, 56, 19, 0, 90]);
+    }
+
+    #[test]
+    fn flow_config_validation() {
+        assert_eq!(
+            make_flow_config(1, 0, 0, 1, 0),
+            Ok(Ctl::Flow { req: 1, size: 0, fps: 0, mbps: 1, flags: 0 })
+        );
+        assert_eq!(
+            make_flow_config(i32::MAX, 4320, 240, 50, 3),
+            Ok(Ctl::Flow { req: i32::MAX as u32, size: 4320, fps: 240, mbps: 50, flags: 3 })
+        );
+        assert!(make_flow_config(1, 240, 1, 8, 1).is_ok());
+        for (r, s, f, m, fl) in [
+            (0, 0, 0, 8, 0),
+            (-1, 0, 0, 8, 0),
+            (1, 239, 0, 8, 0),
+            (1, 100, 0, 8, 0),
+            (1, 4321, 0, 8, 0),
+            (1, -240, 0, 8, 0),
+            (1, 0, -1, 8, 0),
+            (1, 0, 241, 8, 0),
+            (1, 0, 0, 0, 0),
+            (1, 0, 0, 51, 0),
+            (1, 0, 0, 8, 4),
+            (1, 0, 0, 8, -1),
+        ] {
+            assert_eq!(make_flow_config(r, s, f, m, fl), Err(-2), "{r} {s} {f} {m} {fl}");
+        }
+        CTL_OPEN.store(false, Ordering::SeqCst);
+        assert_eq!(flow_config(1, 0, 0, 8, 0), -1);
+        assert_eq!(flow_config(0, 0, 0, 8, 0), -2);
+        assert_eq!(flow_config(1, 0, 0, 8, 9), -2);
+    }
+
+    #[test]
+    fn flow_requests_coalesce_with_flag_or_and_sync_dedupes() {
+        let q = CtlQueue::new();
+        let key = Ctl::Key { action: 0, code: 4, meta: 0 };
+        let f = |req, size, flags| Ctl::Flow { req, size, fps: 60, mbps: 8, flags };
+        assert_eq!(q.push(f(1, 1280, 2)), 0);
+        assert_eq!(q.push(key), 0);
+        assert_eq!(q.push(f(2, 1920, 1)), 0);
+        assert_eq!(q.push(Ctl::Sync), 0);
+        assert_eq!(q.push(Ctl::Sync), 0);
+        assert_eq!(q.push(Ctl::Sync), 0);
+        let g = lock(&q.q);
+        assert_eq!(g.len(), 3);
+        assert_eq!(g[0], f(2, 1920, 3)); // 최신 설정, flags OR
+        assert_eq!(g[1], key);
+        assert_eq!(g[2], Ctl::Sync);
+        drop(g);
+        // type 20 과 type 21 은 서로 독립
+        let stop = AtomicBool::new(false);
+        assert_eq!(q.pop_wait(&stop, Duration::from_millis(1)), Some(f(2, 1920, 3)));
+        assert_eq!(q.push(f(3, 0, 0)), 0);
+        assert_eq!(lock(&q.q).len(), 3);
+    }
+
+    #[test]
+    fn flow_ctl_does_not_touch_pressed_state() {
+        let mut st = CtlState::default();
+        let mut out = Vec::new();
+        st.send(&mut out, Ctl::Flow { req: 1, size: 0, fps: 0, mbps: 8, flags: 0 }).unwrap();
+        st.send(&mut out, Ctl::Sync).unwrap();
+        assert_eq!(out.len(), 13);
+        assert!(st.touches.is_empty() && st.keys.is_empty() && !st.screen_off);
+        let n = out.len();
+        st.release_all(&mut out).unwrap();
+        assert_eq!(out.len(), n);
+    }
+
+    #[test]
+    fn options_and_diag_indices() {
+        flow_options(1, 1);
+        assert!(OPT_LATEST.load(Ordering::Relaxed) && OPT_AUTO.load(Ordering::Relaxed));
+        flow_options(0, 0);
+        assert!(!OPT_LATEST.load(Ordering::Relaxed) && !OPT_AUTO.load(Ordering::Relaxed));
+
+        DIAG.ack_id.store(7, Ordering::Relaxed);
+        DIAG.ack_fps.store(60, Ordering::Relaxed);
+        DIAG.ack_mbps.store(8, Ordering::Relaxed);
+        DIAG.ack_result.store(1, Ordering::Relaxed);
+        DIAG.flushes.store(3, Ordering::Relaxed);
+        DIAG.run70.store(71, Ordering::Relaxed);
+        DIAG.run120.store(121, Ordering::Relaxed);
+        DIAG.run250.store(251, Ordering::Relaxed);
+        assert_eq!((flow_diag(5), flow_diag(6), flow_diag(7), flow_diag(8)), (7, 60, 8, 1));
+        assert_eq!((flow_diag(12), flow_diag(13), flow_diag(14), flow_diag(17)), (3, 71, 121, 251));
+        assert_eq!(flow_diag(19), -1);
+        assert_eq!(flow_diag(-1), -1);
+
+        // 패킷이 없었으면 age = i32::MAX, 윈도 값은 0
+        LAST_PKT_MS.store(-1, Ordering::Relaxed);
+        DIAG.p95.store(42, Ordering::Relaxed);
+        DIAG.max.store(99, Ordering::Relaxed);
+        DIAG.mean.store(30, Ordering::Relaxed);
+        assert_eq!(flow_diag(16), i32::MAX);
+        assert_eq!((flow_diag(11), flow_diag(15), flow_diag(18)), (0, 0, 0));
+        LAST_PKT_MS.store(now_ms(), Ordering::Relaxed);
+        assert_eq!((flow_diag(11), flow_diag(15), flow_diag(18)), (42, 99, 30));
+        assert!(flow_diag(16) >= 0 && flow_diag(16) < 5000);
+        DIAG.reset();
+        LAST_PKT_MS.store(-1, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn packet_age_and_staleness() {
+        assert_eq!(packet_age_ms(100, -1), i32::MAX);
+        assert_eq!(packet_age_ms(100, 40), 60);
+        assert_eq!(packet_age_ms(10, 40), 0);
+        assert_eq!(packet_age_ms(i64::MAX, 0), i32::MAX);
+        assert!(packet_age_ms(40_000, 5_000) as i64 >= DELAY_WIN_MS);
+    }
+
+    // ---- 롤링 지연 윈도 -------------------------------------------------------
+
+    #[test]
+    fn delay_window_stats() {
+        let mut w = DelayWindow::new();
+        assert_eq!((w.p95(), w.max(), w.mean(), w.len()), (0, 0, 0, 0));
+        for i in 1..=100 {
+            w.push(i as i64 * 10, i);
+        }
+        assert_eq!((w.p95(), w.max(), w.mean(), w.len()), (95, 100, 50, 100));
+        w.push(2000, -5); // 음수는 0으로
+        assert_eq!(w.len(), 101);
+        // 큰 값은 마지막 버킷으로 클램프되지만 max 는 정확
+        let mut w = DelayWindow::new();
+        w.push(0, 10_000);
+        assert_eq!((w.p95(), w.max()), (DELAY_HIST as i32 - 1, 10_000));
+    }
+
+    #[test]
+    fn delay_window_expires_by_time_and_sliding_max() {
+        let mut w = DelayWindow::new();
+        w.push(0, 9);
+        w.push(10_000, 3);
+        w.push(20_000, 7);
+        assert_eq!(w.max(), 9);
+        w.push(29_999, 1);
+        assert_eq!((w.len(), w.max()), (4, 9)); // 30초 미만이면 유지
+        w.push(30_000, 2); // t=0 샘플 만료
+        assert_eq!((w.len(), w.max()), (4, 7));
+        w.push(60_000, 4); // 이전 샘플 전부 만료
+        assert_eq!((w.len(), w.max(), w.mean(), w.p95()), (1, 4, 4, 4));
+        w.expire(90_000);
+        assert_eq!((w.len(), w.max(), w.mean(), w.p95()), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn delay_window_is_bounded_and_consistent() {
+        let mut w = DelayWindow::new();
+        for i in 0..(DELAY_WIN_CAP + 500) {
+            w.push(0, (i % 97) as i32);
+        }
+        assert_eq!(w.len(), DELAY_WIN_CAP);
+        assert_eq!(w.sum, w.ring.iter().map(|&(_, d)| d as i64).sum::<i64>());
+        assert_eq!(w.max(), w.ring.iter().map(|&(_, d)| d).max().unwrap());
+        assert_eq!(w.hist.iter().map(|&c| c as usize).sum::<usize>(), DELAY_WIN_CAP);
+        assert!(w.maxq.len() <= DELAY_WIN_CAP);
+    }
+
+    #[test]
+    fn run_tracker_durations_reset_on_dip() {
+        let mut r = RunTracker::new();
+        r.update(0, 80);
+        r.update(100, 130);
+        r.update(200, 160);
+        r.update(300, 300);
+        assert_eq!((r.dur(0, 300), r.dur(1, 300), r.dur(2, 300), r.dur(3, 300)), (300, 200, 100, 0));
+        r.update(400, 100); // 70 이상은 유지, 나머지는 끊김
+        assert_eq!((r.dur(0, 400), r.dur(1, 400), r.dur(2, 400), r.dur(3, 400)), (400, 0, 0, 0));
+        r.update(500, 10);
+        assert_eq!((r.dur(0, 500), r.dur(1, 500)), (0, 0));
+    }
+
+    #[test]
+    fn run_tracker_resets_after_gap_over_500ms_and_on_time_reversal() {
+        let mut r = RunTracker::new();
+        r.update(0, 300);
+        r.update(100, 300);
+        assert_eq!((r.dur(0, 100), r.dur(2, 100), r.dur(3, 100)), (100, 100, 100));
+        // 정확히 500ms 간격은 유지
+        r.update(600, 300);
+        assert_eq!(r.dur(3, 600), 600);
+        // 500ms 초과 공백 뒤 고지연 패킷은 새 streak 의 시작(길이 0)
+        r.update(1101, 300);
+        assert_eq!((r.dur(0, 1101), r.dur(1, 1101), r.dur(2, 1101), r.dur(3, 1101)), (0, 0, 0, 0));
+        r.update(1201, 300);
+        assert_eq!(r.dur(3, 1201), 100);
+        // 시간 역행: streak 를 끊고 새로 시작
+        r.update(1000, 300);
+        assert_eq!((r.dur(0, 1000), r.dur(3, 1000)), (0, 0));
+        r.update(1100, 300);
+        assert_eq!(r.dur(2, 1100), 100);
+        // 공백 뒤 저지연 패킷은 어떤 streak 도 만들지 않는다
+        r.update(5000, 10);
+        assert_eq!((r.dur(0, 5000), r.dur(3, 5000)), (0, 0));
+    }
+
+    #[test]
+    fn delay_monitor_stale_high_delay_does_not_trigger_immediate_recovery() {
+        let mut m = DelayMonitor::new();
+        let mut rec = Recovery::new(true);
+        m.sample(0, 300);
+        m.sample(100, 300);
+        let s = m.sample(250, 300);
+        assert!(s.run150 >= RECOVER_SUSTAIN_MS); // 공백 전에는 정당하게 지속 지연
+        // 1초 공백 후 재개: 높은 지연 패킷이 와도 즉시 sync/flush 허용 안 됨
+        let s = m.sample(1250, 300);
+        assert_eq!((s.run70, s.run120, s.run150, s.run250), (0, 0, 0, 0));
+        assert!(!rec.want_sync(1250, s.run150, false));
+        assert!(!rec.flush_allowed(1250, s.run150));
+        // 지연 윈도는 유지된다(리셋되지 않음)
+        assert_eq!(m.win.len(), 4);
+        assert_eq!((s.max, s.mean), (300, 300));
+        // 재개 후 실제로 200ms 지속되면 다시 요청 가능
+        let s = m.sample(1450, 300);
+        assert!(rec.want_sync(1450, s.run150, false));
+        // 시간 역행도 streak 만 끊고 윈도는 유지, P95 는 다시 계산된다
+        let s = m.sample(1000, 20);
+        assert_eq!((s.run70, s.run150), (0, 0));
+        assert_eq!(m.win.len(), 6);
+        assert_eq!(s.max, 300);
+        assert_eq!(m.p95_at, Some(1000));
+    }
+
+    #[test]
+    fn ack_is_published_id_last_with_release_acquire() {
+        let d = DiagStore::new();
+        publish_ack(&d, &VideoMeta { req_id: 9, fps_limit: 60, mbps: 8, result: -1 });
+        assert_eq!(read_ack(&d), (9, 60, 8, -1));
+        // 동시 게시: id 를 Acquire 로 읽은 뒤의 필드는 항상 같은 요청 이상(부분 갱신 없음)
+        const N: i32 = 20_000;
+        let d = Arc::new(DiagStore::new());
+        let w = d.clone();
+        let t = thread::spawn(move || {
+            for n in 1..=N {
+                publish_ack(&w, &VideoMeta { req_id: n, fps_limit: n as u16, mbps: n as u16, result: n });
+            }
+        });
+        loop {
+            let (id, fps, mbps, res) = read_ack(&d);
+            assert!(fps >= id && mbps >= id && res >= id, "partial ACK: {id} {fps} {mbps} {res}");
+            if id == N {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn delay_monitor_caches_p95_but_not_max() {
+        let mut m = DelayMonitor::new();
+        assert_eq!(m.sample(0, 10).p95, 10);
+        let s = m.sample(50, 1000);
+        assert_eq!((s.p95, s.max), (10, 1000)); // P95 는 100ms 간격으로만 재계산
+        let s = m.sample(100, 1000);
+        assert_eq!(s.p95, 1000);
+        assert_eq!(s.run70, 50); // 연속 구간은 t=50 첫 고지연 샘플부터
+        assert_eq!(s.run250, 50);
+        assert_eq!(s.mean, 670);
+    }
+
+    // ---- 복구 상태기계 / IDR 검증 ----------------------------------------------
+
+    #[test]
+    fn recovery_requires_sustained_delay_and_gates_sync() {
+        let mut r = Recovery::new(true);
+        assert!(!r.want_sync(1000, RECOVER_SUSTAIN_MS - 1, false));
+        assert!(r.want_sync(1000, RECOVER_SUSTAIN_MS, false));
+        assert!(!r.want_sync(1000 + SYNC_MIN_GAP_MS - 1, 5000, false));
+        assert!(r.want_sync(1000 + SYNC_MIN_GAP_MS, 5000, false));
+        // 호스트 설정 진행 중에는 요청하지 않고 게이트도 소모하지 않는다
+        let mut r = Recovery::new(true);
+        assert!(!r.want_sync(0, 1000, true));
+        assert!(r.want_sync(1, 1000, false));
+        // 비활성이면 절대 요청/flush 하지 않는다
+        let mut r = Recovery::new(false);
+        assert!(!r.want_sync(0, 10_000, false));
+        assert!(!r.flush_allowed(0, 10_000));
+    }
+
+    #[test]
+    fn recovery_flush_window() {
+        let mut r = Recovery::new(true);
+        assert!(!r.flush_allowed(0, 0));
+        assert!(r.flush_allowed(0, RECOVER_SUSTAIN_MS)); // 자연 IDR + 지속 지연
+        assert!(r.want_sync(100, RECOVER_SUSTAIN_MS, false));
+        assert!(r.flush_allowed(100 + RECOVER_ARM_MS - 1, 0)); // sync 직후 도착한 IDR
+        assert!(!r.flush_allowed(100 + RECOVER_ARM_MS, 0));
+    }
+
+    #[test]
+    fn host_config_busy_window() {
+        assert!(!host_cfg_busy(0, 0, -1, 10_000));
+        assert!(host_cfg_busy(5, 5, 1000, 1500)); // 적용 직후 안정화 구간
+        assert!(!host_cfg_busy(5, 5, 1000, 2000)); // ack 완료 + 안정화 종료
+        assert!(host_cfg_busy(5, 4, 1000, 4999)); // ack 대기 중
+        assert!(!host_cfg_busy(5, 4, 1000, 5000)); // 보류 한도 초과
+    }
+
+    #[test]
+    fn nal_scan_detects_idr_sps_pps() {
+        let mut d = CFG.to_vec();
+        d.extend_from_slice(&IDR);
+        assert_eq!(scan_nals(&d), NalScan { sps: true, pps: true, idr: true, slice: true });
+        assert_eq!(scan_nals(&CFG), NalScan { sps: true, pps: true, idr: false, slice: false });
+        assert_eq!(scan_nals(&PFRAME), NalScan { sps: false, pps: false, idr: false, slice: true });
+        // 3바이트 start code
+        assert!(scan_nals(&[0, 0, 1, 0x65, 1, 2]).idr);
+        // start code 가 없거나 잘린 경우
+        assert_eq!(scan_nals(&[1, 2, 3, 4, 5, 6, 7]), NalScan::default());
+        assert_eq!(scan_nals(&[0, 0, 0, 1]), NalScan::default());
+        assert_eq!(scan_nals(&[]), NalScan::default());
+        // 첫 slice 이후 데이터는 보지 않는다(inter 프레임 뒤의 IDR 바이트 패턴에 속지 않음)
+        let mut p = PFRAME.to_vec();
+        p.extend_from_slice(&IDR);
+        assert!(!scan_nals(&p).idr);
+    }
+
+    #[test]
+    fn recovery_idr_prepends_cached_config_only_when_needed() {
+        let mut p = keypkt(false);
+        assert!(prepare_recovery_idr(&mut p));
+        let mut want = CFG.to_vec();
+        want.extend_from_slice(&IDR);
+        assert_eq!(p.data, want);
+        let mut p = keypkt(true);
+        assert!(prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, want); // 이미 포함되어 있으면 중복 추가 안 함
+    }
+
+    #[test]
+    fn recovery_idr_with_inline_sps_pps_needs_no_cached_config() {
+        let mut p = keypkt(true);
+        p.cfg = None;
+        let before = p.data.clone();
+        assert!(prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, before); // 변경/중복 추가 없음
+        // 3바이트 start code 의 인라인 SPS/PPS + IDR
+        let d = vec![0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 3];
+        let mut p = Packet { data: d.clone(), key: true, ..Packet::default() };
+        assert!(prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, d);
+        // flush 경로에서도 큐가 IDR 하나만 남는다
+        let q = VideoQueue::new();
+        let stop = AtomicBool::new(false);
+        assert!(q.push(Packet { data: vec![0; 4], ..Packet::default() }, &stop));
+        let mut p = keypkt(true);
+        p.cfg = None;
+        assert!(prepare_recovery_idr(&mut p));
+        assert_eq!(q.push_flush(p, &stop), Some(1));
+        assert_eq!(q.depth(), 1);
+    }
+
+    #[test]
+    fn recovery_rejects_non_idr_and_unverified_packets() {
+        // key 플래그 없음
+        let mut p = keypkt(true);
+        p.key = false;
+        assert!(!prepare_recovery_idr(&mut p));
+        // 인라인 SPS/PPS 없는 IDR + 캐시 config 없음 -> 거절, 데이터 불변
+        let mut p = keypkt(false);
+        p.cfg = None;
+        let before = p.data.clone();
+        assert!(!prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, before);
+        // SPS 만 있고 PPS 없는 IDR + 캐시 없음 -> 거절
+        let mut d = vec![0, 0, 0, 1, 0x67, 0x42];
+        d.extend_from_slice(&IDR);
+        let mut p = Packet { data: d.clone(), key: true, ..Packet::default() };
+        assert!(!prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, d);
+        // 인라인 SPS/PPS 가 있어도 non-IDR(key 플래그만) 이면 캐시 유무와 무관하게 거절
+        let mut d = CFG.to_vec();
+        d.extend_from_slice(&PFRAME);
+        let mut p = Packet { data: d.clone(), key: true, ..Packet::default() };
+        assert!(!prepare_recovery_idr(&mut p));
+        p.cfg = Some(Arc::new(CFG.to_vec()));
+        assert!(!prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, d);
+        // 인라인 SPS/PPS IDR 이라도 key 플래그가 없으면 거절
+        let mut p = keypkt(true);
+        p.key = false;
+        p.cfg = None;
+        assert!(!prepare_recovery_idr(&mut p));
+        // key 플래그만 있고 실제로는 inter 프레임
+        let mut p = Packet { data: PFRAME.to_vec(), key: true, cfg: Some(Arc::new(CFG.to_vec())), ..Packet::default() };
+        assert!(!prepare_recovery_idr(&mut p));
+        assert_eq!(p.data, PFRAME.to_vec()); // 변경 없음
+        // 빈 패킷
+        let mut p = Packet { key: true, cfg: Some(Arc::new(CFG.to_vec())), ..Packet::default() };
+        assert!(!prepare_recovery_idr(&mut p));
+    }
+
+    #[test]
+    fn push_flush_discards_backlog_without_blocking() {
+        let q = VideoQueue::new();
+        let stop = AtomicBool::new(false);
+        for i in 0..VQ_MAX_PACKETS {
+            assert!(q.push(Packet { data: vec![0; 10], pts: i as i64, ..Packet::default() }, &stop));
+        }
+        assert_eq!(q.depth(), VQ_MAX_PACKETS as i32);
+        // 가득 찬 큐에서도 대기하지 않고 IDR 하나만 남긴다
+        let mut p = keypkt(false);
+        p.pts = 99;
+        assert!(prepare_recovery_idr(&mut p));
+        let len = p.data.len();
+        assert_eq!(q.push_flush(p, &stop), Some(VQ_MAX_PACKETS));
+        assert_eq!(q.depth(), 1);
+        assert_eq!(lock(&q.inner).bytes, len);
+        // 이후 일반 push 가 다시 가능(굶김 없음)
+        assert!(q.push(Packet { data: vec![1; 3], pts: 100, ..Packet::default() }, &stop));
+        let (a, rem) = q.pop(&stop).unwrap();
+        assert_eq!((a.pts, rem), (99, 1));
+        let (b, rem) = q.pop(&stop).unwrap();
+        assert_eq!((b.pts, rem), (100, 0));
+        assert_eq!(lock(&q.inner).bytes, 0);
+        // stop 이면 즉시 None
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(q.push_flush(Packet { data: vec![1], ..Packet::default() }, &stop), None);
+    }
+
+    #[test]
+    fn push_flush_wakes_blocked_producer_and_empty_queue_counts_zero() {
+        let q = Arc::new(VideoQueue::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        assert_eq!(q.push_flush(Packet { data: vec![1; 2], ..Packet::default() }, &stop), Some(0));
+        for _ in 1..VQ_MAX_PACKETS {
+            assert!(q.push(Packet { data: vec![0; 2], ..Packet::default() }, &stop));
+        }
+        let (q2, s2) = (q.clone(), stop.clone());
+        let t = thread::spawn(move || q2.push(Packet { data: vec![0; 2], pts: 5, ..Packet::default() }, &s2));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(q.push_flush(Packet { data: vec![9; 2], pts: 6, ..Packet::default() }, &stop), Some(VQ_MAX_PACKETS));
+        assert!(t.join().unwrap()); // 대기 중이던 생산자가 풀려 정상 적재
+        assert_eq!(q.depth(), 2);
+    }
+
+    #[test]
+    fn queue_depth_and_oldest_wait() {
+        let q = VideoQueue::new();
+        let stop = AtomicBool::new(false);
+        assert_eq!((q.depth(), q.oldest_wait_ms(Instant::now())), (0, 0));
+        assert!(q.push(Packet { data: vec![0; 4], ..Packet::default() }, &stop));
+        assert!(q.push(Packet { data: vec![0; 4], ..Packet::default() }, &stop));
+        assert_eq!(q.depth(), 2);
+        let w = q.oldest_wait_ms(Instant::now() + Duration::from_millis(250));
+        assert!(w >= 250 && w < 5000);
+        let _ = q.pop(&stop);
+        assert_eq!(q.depth(), 1);
     }
 }

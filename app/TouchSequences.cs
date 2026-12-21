@@ -320,6 +320,7 @@ public sealed partial class Player
     }
     void StartPlayback(TouchPreset p){
         CancelPlayback(null);
+        if(_transition){_footText.Text="영상 설정 변경 중에는 매크로를 시작할 수 없습니다.";return;}
         if(Editing||!_opt.Mapping||_vw<=0||_vh<=0||p.Validate()!=null)return;
         if(ManualBusy){_footText.Text="직접 입력을 먼저 떼고 매크로를 실행하세요.";return;}
         long now=_sequenceClock.ElapsedMilliseconds;

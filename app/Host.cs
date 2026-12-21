@@ -11,25 +11,31 @@ public sealed partial class Host {
     Player? player;
     Settings opt=new();
     string serial=""; bool wireless; int startSize,startFps,startMbps; WifiPolicy wifi=new();
-    readonly DispatcherTimer clock=new(){Interval=TimeSpan.FromMilliseconds(250)};
+    readonly DispatcherTimer clock=new(){Interval=TimeSpan.FromMilliseconds(100)};   // 제어는 프레임 카운터 기준 ~100ms, 화면 갱신은 250ms로 줄여서
     readonly Stopwatch watch=new();
-    long stamp,thermalAt,resizeAfter,guardAfter,verifyUntil,noticeUntil;
-    int beforeIn,beforeOut,hot,generation,elapsed;
-    int cost,longest,from,lastOut,high,mid;
+    readonly int[] stats=new int[12];
+    long stamp,thermalAt,noticeUntil,uiAt,streamAt;
+    int beforeIn,beforeOut,generation,elapsed;
+    int cost,longest,lastOut;
     string input="—",output="—",decode="—",heat="측정 중",notice="";
     int severity=-1;
-    bool reading,changing,verifying,restoring,reduced,autoOff;
+    bool reading;
     Task? pendingStop,gpuTask;
     readonly GpuHeadroom gpu;
     long gpuAt;
     bool booting;
-    // 적응형 화질(GPU 토글이 켜진 경우에만 동작). 모든 필드는 UI 스레드(디스패처)에서만 읽고 쓴다.
-    AdaptivePolicy? adaptive;
+    // 통합 자동 지연 제어(AutoLatency). 모든 필드는 UI 스레드(디스패처)에서만 읽고 쓴다.
+    LatencyPolicy? lat;                    // 지연/크기/FPS/비트레이트 단일 결정
+    AdaptivePolicy? adaptive;              // 열/GPU 압력(선제 대응)
     Task? sampleTask;
     double gpuPct=-1,capRatio=-1;          // 마지막 GPU 사용률(%) / 클럭 상한 비율. -1 = 알 수 없음
-    long sampleAt,sampleOkAt=-100000,thermalOkAt=-100000,observeAt,adaptiveAfter,adaptHold,freqMax;
-    int tier,capReq,baseLongest,resizeExpected; long lastFrameAt,lastObservedSample,lastGameSample;                       // 현재 적응 단계 / 마지막으로 "요청한" 캡처 FPS(0 = 시작 시 최대)
-    bool adaptOwned;                       // 마지막 크기 변경이 적응형이 한 것일 때만 적응형이 다시 올린다
+    long sampleAt,sampleOkAt=-100000,thermalOkAt=-100000,observeAt,adaptHold,freqMax;
+    int tier,baseLongest; long lastFrameAt,lastObservedSample,lastGameSample;
+    // 진행 중인 flow_config(한 번에 하나). 큐에 들어감/기기 확인/실제 영상 변화를 구분한다.
+    bool cfgBusy,cfgAcked,cfgVideo,cfgForce,restoreReq; LatencyDecision cfgDecision;
+    int reqSeq,cfgId,cfgExpect,cfgResult,ackFps=-1,ackMbps=-1; long cfgAt; string cfgReason="";
+    // 마지막 진단값(flow_diag 후반부). -1 = 알 수 없음
+    int dPhone,dLink,dDepth,dAge,dP95,dIdr,d70,d120,d250,dMax,dMean,pktAge;
     const string KgslDir="/sys/class/kgsl/kgsl-3d0/";
 #if CHECKS
     internal bool Offscreen;
@@ -50,10 +56,14 @@ public sealed partial class Host {
         return true;
     }
     async Task GpuGuard(Task t){try{await t;}catch{}}
-    // 2초에 한 번만, 앞 작업이 끝났을 때만 호출한다. 입력 중(편집/누르는 중)이면 busy로 넘긴다.
+    static int Diag(int k){try{return Native.flow_diag(k);}catch{return -1;}}
+    static string Ms(int v)=>v<0?"—":v.ToString(CultureInfo.InvariantCulture);
+    // GPU 읽기 전용 표본은 자동 지연 제어 또는 게임 옵트인 중 하나라도 켜져 있을 때만 가져온다.
+    // 게임 FPS/크기 개입(GameManager 쓰기)은 GpuHeadroomOn(USB 옵트인)일 때만 하고, 복구 저널 호출은 그대로다.
     void GpuTick(Player w,long now,int delay,bool fresh){
-        if(!opt.GpuHeadroomOn||!GpuAllowed())return;
-        GpuSample(now);
+        if(!GpuAllowed())return;
+        if(opt.AutoLatency||opt.GpuHeadroomOn)GpuSample(now);
+        if(!opt.GpuHeadroomOn||!opt.AutoLatency)return;
         // Wireless transport endpoints can change or be reused; keep telemetry/capture control, but do not write persistent GameManager state using a transient identity.
         if(wireless)return;
         if(now<gpuAt||gpuTask is {IsCompleted:false})return;
@@ -61,14 +71,11 @@ public sealed partial class Host {
         // gpubusy 는 읽을 때마다 초기화되므로 여기서 직접 읽지 않고 배경 표본(SharedGpu)을 넘긴다.
         bool newSample=sampleOkAt!=lastGameSample;lastGameSample=sampleOkAt;gpuTask=GpuGuard(gpu.TickAsync(serial,"",delay,fresh,w.Editing||w.Holding,newSample?SharedGpu(now):-1));
     }
-    bool GpuAdaptiveOn()=>opt.GpuHeadroomOn&&GpuAllowed();
-    bool WifiAdaptiveOn()=>wireless&&opt.WifiLowLatency;
-    bool AdaptiveOn()=>GpuAdaptiveOn()||WifiAdaptiveOn();
     double SharedGpu(long now)=>now-sampleOkAt<=6000&&gpuPct>=0?gpuPct:-1;
-    // 2초마다 배경에서 읽기 전용 표본을 가져온다(앞 작업이 끝났을 때만, 한 번에 하나). 쓰기 없음.
+    // 1초마다 배경에서 읽기 전용 표본을 가져온다(앞 작업이 끝났을 때만, 한 번에 하나). 쓰기 없음.
     void GpuSample(long now){
         if(now<sampleAt||sampleTask is {IsCompleted:false})return;
-        sampleAt=now+2000;
+        sampleAt=now+1000;
         sampleTask=GpuGuard(SampleGpu(generation,serial));
     }
     async Task<string?> ReadKgsl(string s,string file){
@@ -112,17 +119,21 @@ public sealed partial class Host {
         return gpu.Status;
     }
     void Clear(){
-        watch.Restart(); stamp=beforeIn=beforeOut=elapsed=lastOut=high=mid=0; cost=0; gpuAt=0;
-        input=output=decode="—"; hot=0; resizeAfter=20000; guardAfter=2000; thermalAt=0;
-        changing=verifying=restoring=reduced=autoOff=false; notice=""; ShowRestore(false);
-        adaptive=null;wifi=new WifiPolicy();tier=capReq=baseLongest=resizeExpected=0;adaptOwned=false;gpuPct=capRatio=-1;freqMax=0;lastFrameAt=-100000;lastObservedSample=lastGameSample=-100000;
-        sampleAt=observeAt=adaptiveAfter=adaptHold=0;sampleOkAt=thermalOkAt=-100000;
+        watch.Restart(); stamp=beforeIn=beforeOut=elapsed=lastOut=0; cost=0; gpuAt=0; uiAt=0; streamAt=-1;
+        input=output=decode="—"; thermalAt=0;
+        notice="";noticeUntil=0; ShowRestore(false);
+        adaptive=null;wifi=new WifiPolicy();tier=baseLongest=0;gpuPct=capRatio=-1;freqMax=0;lastFrameAt=-100000;lastObservedSample=lastGameSample=-100000;
+        sampleAt=observeAt=adaptHold=0;sampleOkAt=thermalOkAt=-100000;
+        cfgBusy=cfgAcked=cfgVideo=cfgForce=restoreReq=false;ackFps=ackMbps=-1;cfgReason="";
+        dPhone=dLink=dDepth=dAge=dP95=dIdr=d70=d120=d250=dMax=dMean=pktAge=-1;
+        lat=opt.AutoLatency?new LatencyPolicy(startSize,startFps,startMbps):null;
     }
     int StartEngine(IntPtr h){
         int audio=opt.PcAudio?1:0;
 #if CHECKS
         if(Offscreen)audio=0;
 #endif
+        Native.flow_options(opt.LatestFrame?1:0,opt.AutoLatency?1:0);   // 반드시 flow_start 직전에
         return Native.flow_start(Adb,Jar,serial,h,startSize,startFps,startMbps,opt.Software?1:0,opt.ScreenOff?1:0,audio);
     }
     void ShowRestore(bool on){
@@ -133,7 +144,9 @@ public sealed partial class Host {
         if(device.State!="device")throw new IOException("휴대폰에서 USB 디버깅을 허용하세요.");
         if(!File.Exists(Adb)||!File.Exists(Jar))throw new FileNotFoundException("실행 파일과 runtime 폴더를 함께 두세요.");
         settings.Validate(); opt=settings; serial=device.Serial; wireless=device.IsWireless;
-        startSize=WifiAdaptiveOn()?WifiPolicy.InitialSize(opt.Size):opt.Size; startFps=WifiAdaptiveOn()?WifiPolicy.InitialFps(opt.Fps):opt.Fps; startMbps=WifiAdaptiveOn()?WifiPolicy.InitialMbps(opt.Mbps):opt.Mbps;
+        // 자동 지연 제어를 켠 Wi-Fi는 기존 Wi-Fi 기본값(시작 상한)을 그대로 쓰고, 그 값이 이후 상한이 된다.
+        bool wifiProfile=wireless&&opt.AutoLatency;
+        startSize=wifiProfile?WifiPolicy.InitialSize(opt.Size):opt.Size; startFps=wifiProfile?WifiPolicy.InitialFps(opt.Fps):opt.Fps; startMbps=wifiProfile?WifiPolicy.InitialMbps(opt.Mbps):opt.Mbps;
         // 이전 비정상 종료로 남은 GPU 설정이 있으면 먼저 되돌린다(기능을 꺼 둔 경우도 포함).
         booting=true;
         try{await GpuRestore(device.Serial);}finally{booting=false;}
@@ -164,7 +177,7 @@ public sealed partial class Host {
     async Task Finish(string message){
         clock.Stop();generation++; var w=player!;
         w.ReleaseInputs();
-        if(capReq!=0){try{Native.flow_capture_fps(0);}catch{}capReq=0;}   // 요청한 캡처 FPS 해제(시작 시 최대로)
+        cfgBusy=false;EndTransition(w);   // 진행 중이던 영상 전환이 있으면 먼저 끝낸다
         await Task.Run(Native.flow_stop);
         string g=await GpuRestore(serial);   // 창을 닫기 전에 원래 설정으로 복원하고 결과(대기 포함)를 알린다
         player=null;w.Close();
@@ -176,41 +189,47 @@ public sealed partial class Host {
             var data=ParseThermal(await Run("-s",serial,"shell","dumpsys","thermalservice"));
             if(gen!=generation)return;
             severity=data.level;heat=data.label;thermalOkAt=watch.ElapsedMilliseconds;
-            hot=severity>=3?hot+1:0;
-        }catch{if(gen==generation){severity=-1;heat="확인 불가";hot=0;}}
+        }catch{if(gen==generation){severity=-1;heat="확인 불가";}}
         finally{if(gen==generation)reading=false;}
     }
-    // 사용자가 직접 복원하면 적응 상태를 초기화하고 30초 동안 적응형 변경을 멈춘다(바로 다시 낮추지 않음).
+    // 사용자가 직접 복원하면 모든 자동 단계를 초기화하고 20~30초 동안 긴급이 아닌 하향을 멈춘다. 영상 크기/FPS 변경은 Player 전환으로 처리한다.
     void Restore(){
-        if(player==null||changing||!(reduced||capReq!=0))return;
-        adaptive=null;wifi=new WifiPolicy();tier=0;adaptOwned=false;adaptHold=watch.ElapsedMilliseconds+30000;
-        if(capReq!=0){int rc;try{rc=Native.flow_capture_fps(0);}catch{rc=-1;}if(rc==0)capReq=0;}
-        if(reduced)_=Resize(generation,startSize,true);else ShowRestore(capReq!=0);
+        var p=lat;
+        if(player==null||p==null||cfgBusy||!(p.Reduced||tier>0))return;
+        long now=watch.ElapsedMilliseconds;
+        adaptive=null;wifi=new WifiPolicy();tier=0;adaptHold=now+30000;
+        p.Restore(now);restoreReq=true;
     }
-    // 같은 세션 안에서 서버에 크기 변경만 요청한다. 연결은 끊지 않는다.
-    async Task Resize(int gen,int size,bool back){
-        changing=true;restoring=back;
-        try{
-            var w=player!;
-            for(int i=0;i<34&&w.Holding&&gen==generation;i++)await Task.Delay(30);
-            if(gen!=generation||player!=w||!back&&w.Editing){changing=false;return;}
-            w.ReleaseInputs();
-            long now=watch.ElapsedMilliseconds;
-            if(Native.flow_resize(size)!=0){Fail("화면 크기 변경 명령을 보내지 못했습니다.",now);return;}
-            from=longest;resizeExpected=size==0?baseLongest:Math.Min(baseLongest>0?baseLongest:size,size);verifyUntil=now+5000;verifying=true;Cooldown(now,back?15000:5000);
-        }catch{if(gen==generation)Fail("화면 크기 변경 명령을 보내지 못했습니다.",watch.ElapsedMilliseconds);}
+    void EndTransition(Player w){if(cfgVideo){cfgVideo=false;w.EndVideoTransition();}}
+    // 크기/FPS/비트레이트를 한 번에 요청한다(type20). 0 반환은 "큐에 넣음"일 뿐 적용 확인이 아니다.
+    void SendConfig(Player w,long now,LatencyPolicy p,LatencyDecision d){
+        int id=++reqSeq,rc;
+        cfgExpect=!d.Force&&d.Size!=p.Size?p.ExpectedLongest(d.Size):-1;
+        cfgReason=d.Reason??"";
+        if(d.Video){w.BeginVideoTransition();cfgVideo=true;}   // 실제 크기/FPS 명령 직전, UI 스레드에서 동기 호출
+        try{rc=Native.flow_config(id,d.Size,d.Fps,d.Mbps,d.Force?2:0);}catch{rc=-1;}
+        if(rc!=0){FailConfig(w,now,p,"자동 지연 조정 명령을 보내지 못했습니다.");return;}
+        cfgBusy=true;cfgAcked=false;cfgId=id;cfgAt=now;cfgForce=d.Force;cfgDecision=d;
     }
-    void Cooldown(long now,int ms){guardAfter=resizeAfter=now+ms;high=mid=0;}
-    void Fail(string text,long now){
-        changing=verifying=false;
-        if(!restoring)autoOff=true;   // 실패 후 자동 재시도 반복 방지
-        notice=text;noticeUntil=now+6000;Cooldown(now,5000);
+    // 기기 확인(flow_diag 5/8)과 영상 크기 일치를 기다린다. 오류/시간 초과면 안전하게 마지막 확인값을 유지한다.
+    void PollConfig(Player w,long now,LatencyPolicy p){
+        if(!cfgAcked&&Diag(5)==cfgId){cfgAcked=true;cfgResult=Diag(8);}
+        if(cfgAcked){
+            if(cfgResult==-2&&!cfgForce){var retry=cfgDecision;retry.Force=true;retry.Video=true;SendConfig(w,now,p,retry);return;}
+            if(cfgResult!=1){FailConfig(w,now,p,"휴대폰이 자동 지연 조정을 거부했습니다. 잠시 후 다시 시도합니다.");return;}
+            if(cfgExpect<0||Math.Abs(longest-cfgExpect)<=32){
+                p.Ack(now);cfgBusy=false;EndTransition(w);ackFps=Diag(6);ackMbps=Diag(7);
+                notice="자동 조정: "+cfgReason;noticeUntil=now+4000;
+                ShowRestore(p.Reduced||tier>0);
+                return;
+            }
+        }
+        if(now-cfgAt>(cfgForce?8000:6000))
+            FailConfig(w,now,p,cfgAcked?"화면 크기 변경이 확인되지 않았습니다.":"휴대폰이 자동 지연 조정에 응답하지 않습니다.");
     }
-    void Verify(long now){
-        if(longest!=from&&(!AdaptiveOn()||resizeExpected<=0||Math.Abs(longest-resizeExpected)<=32)){
-            changing=verifying=false;reduced=!restoring;ShowRestore(reduced||capReq!=0);
-            Cooldown(now,restoring?15000:5000);
-        }else if(now>=verifyUntil)Fail("화면 크기 변경이 확인되지 않았습니다.",now);
+    void FailConfig(Player w,long now,LatencyPolicy p,string text){
+        cfgBusy=false;EndTransition(w);p.Fail(now);
+        notice=text;noticeUntil=now+6000;ShowRestore(p.Reduced||tier>0);
     }
     internal static string Error(int code) => code switch{
         1=>"휴대폰에 미러링 서버를 보내지 못했습니다. USB 디버깅을 허용하세요.",
@@ -220,6 +239,7 @@ public sealed partial class Host {
         14=>"입력 연결이 끊겼습니다. USB 또는 Wi-Fi 연결을 확인하세요.",
         _=>$"영상 연결이 끊겼습니다. USB/Wi-Fi 연결을 확인하고 다시 시작하세요. (코드 {code})"
     };
+    // 기존 시그니처 유지(Checks). 통합 제어에서는 사용하지 않는다.
     internal static int DownshiftTarget(bool enabled,int hot,long now,long after,int longest) =>
         !enabled||hot<3||now<after?0:longest>1920?1920:longest>1680?1680:longest>1280?1280:0;
     // consecutive: 70ms 이상이 연속된 표본 수. 120ms 이상 2회 또는 70ms 이상 4회면 낮춘다.
@@ -228,69 +248,69 @@ public sealed partial class Host {
         int cap=delayMs>=250?1680:1920;
         return longest>cap?cap:longest>1680?1680:longest>1280?1280:0;
     }
-    // 적응형 단계 적용. GPU 토글이 꺼져 있으면(남은 캡처 FPS 요청 해제 외에는) 아무것도 하지 않는다.
-    // 크기는 기존 Resize를 그대로 쓰고, 캡처 FPS는 단계가 바뀌어 요청값이 달라질 때만 한 번 보낸다.
-    void AdaptiveStep(Player w,long now,bool free,bool fresh,int rawDelay){
-        bool on=AdaptiveOn();
-        if(!on&&capReq==0)return;
-        if(on && now<adaptHold)return;
-        if(GpuAdaptiveOn()){
-            if(now>=observeAt){
-                observeAt=now+2000;   // 1초에 한 번 관찰(GPU 표본은 2초마다 갱신)
-                double ratio=now-sampleOkAt<=6000?capRatio:-1;
-                int th=severity>=0&&now-thermalOkAt<=15000?severity:-1;
-                adaptive??=new AdaptivePolicy();
-                bool unique=sampleOkAt!=lastObservedSample;lastObservedSample=sampleOkAt;int t=adaptive.Observe(now,unique?SharedGpu(now):-1,th,ratio,rawDelay<0?-1:rawDelay,fresh);
-                if(t>=0)tier=t;
-            }
-        }else tier=0;
-        int wt=WifiAdaptiveOn()?wifi.Observe(now,Native.flow_diag(2),fresh):0;
-        if(now<adaptiveAfter||changing||verifying||w.Editing||w.Holding)return;
-        int f=AdaptivePolicy.FpsFor(startFps,tier);
-        if(WifiAdaptiveOn())f=WifiPolicy.Fps(f,wt);
-        int want=f>0&&(startFps==0||f<startFps)?f:0;   // 원래 FPS 이상이면 올리지 않고 시작 시 최대(0)로 둔다
-        if(want!=capReq){
-            int rc;try{rc=Native.flow_capture_fps(want);}catch{rc=-1;}
-            if(rc==0){capReq=want;adaptiveAfter=now+3000;ShowRestore(reduced||capReq!=0);}   // 0 = 큐에 넣음(적용 확인 아님)
-            else adaptiveAfter=now+5000;
-            return;
-        }
-        if(!on||!free||now<resizeAfter)return;
-        int sz=AdaptivePolicy.SizeFor(baseLongest>0?baseLongest:startSize,tier);
-        if(sz<=0)return;
-        if(startSize>0)sz=Math.Min(sz,startSize);
-        if(WifiAdaptiveOn())sz=WifiPolicy.Size(sz,wt);   // 원래 화질보다 높이지 않는다
-        if(sz<longest-16){adaptOwned=true;adaptiveAfter=now+3000;_=Resize(generation,sz,false);}
-        else if(sz>longest+16&&adaptOwned&&reduced){
-            bool back=tier==0&&wt==0;
-            if(back)adaptOwned=false;
-            adaptiveAfter=now+3000;_=Resize(generation,back?startSize:sz,back);
-        }
+    void ReadDiag(){
+        dPhone=Diag(1);dLink=Diag(2);dDepth=Diag(9);dAge=Diag(10);dP95=Diag(11);dIdr=Diag(12);
+        d70=Diag(13);d120=Diag(14);dMax=Diag(15);pktAge=Diag(16);d250=Diag(17);dMean=Diag(18);
     }
-    // 열/GPU/적응 단계를 한 줄로. FPS는 "요청"값이며 폰에서 실제 적용된 FPS는 알 수 없다.
-    string AdaptiveText(long now){
-        if(!AdaptiveOn())return "";
+    // 열/GPU 압력(AdaptivePolicy). GPU 표본이 새로 오면 그때, 아니면 2초마다 열/지연만으로 관찰한다.
+    void ObserveAdaptive(long now,bool live,int delay){
+        if(now<adaptHold)return;
+        bool newSample=sampleOkAt!=lastObservedSample;
+        if(!newSample&&now<observeAt)return;
+        observeAt=now+2000;lastObservedSample=sampleOkAt;
+        double ratio=now-sampleOkAt<=6000?capRatio:-1;
+        int th=severity>=0&&now-thermalOkAt<=15000?severity:-1;
+        adaptive??=new AdaptivePolicy();
+        int t=adaptive.Observe(now,newSample?SharedGpu(now):-1,th,ratio,live?delay:-1,live);
+        if(t>=0)tier=t;
+    }
+    // 하나의 정책: 지연(긴급 포함)·열/GPU·Wi-Fi 단계·링크/폰 진단을 합쳐 한 번의 flow_config로 처리한다.
+    void Control(Player w,long now,bool live,int delay){
+        var p=lat;
+        if(p==null)return;
+        if(longest>0&&(baseLongest==0||!cfgBusy&&longest>baseLongest+16&&(startSize<=0||longest<=startSize+16))){baseLongest=longest;p.SetBaseline(longest);}
+        ObserveAdaptive(now,live,delay);
+        int wt=wireless?wifi.Observe(now,dLink,live):0;
+        if(cfgBusy){PollConfig(w,now,p);return;}
+        if(streamAt<0||now-streamAt<2000||baseLongest==0)return;   // 첫 프레임 직후의 시작 잡음만 잠깐 건너뜀
+        bool packetOk=pktAge>=0&&pktAge<=1500;
+        var s=new LatencyInput{
+            Now=now,Fresh=live&&packetOk,Quiet=!w.Holding&&!w.Editing,AllowVideo=!w.Editing||restoreReq,
+            Delay=delay,Mean=dMean,P95=dP95,Max=dMax,D70=Math.Max(0,d70),D120=Math.Max(0,d120),D250=Math.Max(0,d250),
+            QueueDepth=Math.Max(0,dDepth),QueueAge=Math.Max(0,dAge),Link=Math.Max(0,dLink),Phone=Math.Max(0,dPhone),
+            Tier=tier,WifiTier=wt,Heat=severity>=0&&now-thermalOkAt<=15000?severity:-1,Gpu=SharedGpu(now)
+        };
+        var d=p.Evaluate(s);
+        if(d.Change)SendConfig(w,now,p,d);
+        else if(restoreReq&&!p.Reduced&&tier==0)restoreReq=false;
+    }
+    // 평균/P95/최대·대기열·복구·열/GPU를 한 줄 상태로. FPS 값은 "요청/기기 확인"이며 실제 FPS는 출력 fps다.
+    string AutoText(long now){
+        var p=lat;
+        if(p==null)return "";
+        var s="자동 지연 제어 "+(cfgBusy?"조정 중":p.Reduced||tier>0?"화질 낮춤":"정상")
+            +"  ·  "+(p.Size>0?p.Size+"px":"원본 크기")+" / "+(p.Fps>0?p.Fps+" fps":"최대 fps")+" / "+(p.Mbps>0?p.Mbps+" Mbps":"비트레이트 제한 없음");
+        if(ackFps>=0)s+=$"  ·  기기 확인 FPS {(ackFps==0?"최대":ackFps.ToString(CultureInfo.InvariantCulture))}, {ackMbps} Mbps (실제 {output})";
+        long rec=p.RecoverRemainingMs(now);
+        if(rec>=0&&p.Reduced&&!cfgBusy)s+=$"  ·  복구까지 {(rec+999)/1000}초";
         bool okS=now-sampleOkAt<=6000;
-        var s=(severity>=0&&now-thermalOkAt<=15000?$"열 {severity}":"열 —")
+        s+="  ·  "+(severity>=0&&now-thermalOkAt<=15000?$"열 {severity}":"열 —")
             +"  ·  "+(okS&&gpuPct>=0?$"GPU {gpuPct:0}%":"GPU —")
-            +(okS&&capRatio>=0?$"  ·  클럭 {capRatio*100:0}%":"")
-            +$"  ·  적응 {tier}단계";
-        if(capReq>0){
-            int q=Native.flow_diag(3),sent=Native.flow_diag(4);
-            s+=$"  ·  FPS {capReq} 요청"+(q>=0&&sent>=0?$" (큐 {q}/전송 {sent})":"");
-        }
-        if(WifiAdaptiveOn())s+="  ·  Wi-Fi 완화 "+wifi.Tier+"단계";
-        if(wireless&&opt.GpuHeadroomOn)s+="  ·  Wi-Fi 캡처 제어만";
-        if(now<adaptHold)s+="  ·  대기";
+            +(okS&&capRatio>=0?$"  ·  클럭 {capRatio*100:0}%":"");
+        if(tier>0)s+=$"  ·  열/GPU 완화 {tier}단계";
+        if(wireless&&wifi.Tier>0)s+=$"  ·  Wi-Fi 완화 {wifi.Tier}단계";
+        if(wireless&&opt.GpuHeadroomOn)s+="  ·  게임 FPS 조정은 USB 전용";
+        if(now<adaptHold)s+="  ·  수동 복원 대기";
         return s;
     }
     void Tick(){
         if(player==null)return;
         var w=player;
-        var a=new int[12]; Native.flow_stats(a,a.Length);long now=watch.ElapsedMilliseconds;
+        var a=stats; Native.flow_stats(a,a.Length);long now=watch.ElapsedMilliseconds;
         if(a[0]<0||a[0]==0&&now>3000){_=Stop(Error(a[8]));return;}
-        if(!reading&&now>=thermalAt){thermalAt=now+5000;_=ReadHeat(generation);}
+        if(!reading&&now>=thermalAt){thermalAt=now+2000;_=ReadHeat(generation);}   // 열은 약 2초마다, 앞 작업이 끝났을 때만
         if(a[0]!=2){if(now>22000)_=Stop("화면 연결 시간이 초과됐습니다. USB 디버깅 허용을 확인하세요.");return;}
+        if(streamAt<0)streamAt=now;
 
         if(now-stamp>=1000){
             input=$"{(a[3]-beforeIn)*1000.0/(now-stamp):0} fps";
@@ -299,33 +319,27 @@ public sealed partial class Host {
             decode=frames>0?$"{unchecked((uint)(a[10]-cost))/(1000.0*frames):0.00} ms":"—";
             elapsed=a[11];cost=a[10];stamp=now;beforeIn=a[3];beforeOut=a[4];
         }
-        longest=Math.Max(a[1],a[2]); if(baseLongest==0&&longest>0)baseLongest=longest;
+        longest=Math.Max(a[1],a[2]); w.SyncFrameDimensions(a[1],a[2]);
         bool fresh=a[4]!=lastOut;lastOut=a[4];if(fresh)lastFrameAt=now;   // 새 프레임이 없으면 지연값은 무시
-        if(verifying)Verify(now);
-        bool free=!changing&&!autoOff&&!w.Editing&&now>=guardAfter;
-        int lag=0,delay=Math.Max(0,a[9]);
-        GpuTick(w,now,delay,now-lastFrameAt<=1500&&a[9]>=0);
-        if(!free||!opt.GuardDelay)high=mid=0;
-        else if(fresh){
-            high=delay>=120?high+1:0;mid=delay>=70?mid+1:0;
-            lag=LagTarget(longest,high>=2?delay:Math.Min(delay,119),mid);
-        }
-        int next=free?DownshiftTarget(opt.Adaptive,hot,now,resizeAfter,longest):0;
-        if(lag!=0&&(next==0||lag<next))next=lag;
-        if(!AdaptiveOn()&&next!=0){adaptOwned=false;_=Resize(generation,next,false);}   // 기존 안전 로직이 우선, 적응형은 그 크기를 다시 올리지 않는다
-        else AdaptiveStep(w,now,free,now-lastFrameAt<=1500&&a[9]>=0,a[9]);
+        int delay=Math.Max(0,a[9]);
+        bool live=now-lastFrameAt<=1500&&a[9]>=0;
+        ReadDiag();
+        GpuTick(w,now,delay,live);
+        if(opt.AutoLatency)Control(w,now,live,delay);
 
+        if(now<uiAt)return;
+        uiAt=now+250;
         string mode=a[6] switch {1=>"D3D11VA",2=>"CPU",_=>"준비 중"};
         bool stale=input=="0 fps";
-        string audio=Native.flow_diag(0) switch {1=>"연결 대기",2=>"재생 중",-1=>"지원 안 함",-2=>"PC 소리 오류",-3=>"연결 끊김",_=>"꺼짐"};
+        string audio=Diag(0) switch {1=>"연결 대기",2=>"재생 중",-1=>"지원 안 함",-2=>"PC 소리 오류",-3=>"연결 끊김",_=>"꺼짐"};
         if(now>=noticeUntil)notice="";
-        string detail=stale ? "새 프레임 대기 중" : $"표시 생략 {a[7]}장  ·  상대 지연 +{delay} ms";
-        string last=notice!=""?notice:changing?"화면 크기를 바꾸는 중":stale?$"소리 {audio}"
-            :$"소리 {audio}  ·  폰 +{Math.Max(0,Native.flow_diag(1))}  ·  전송 +{Math.Max(0,Native.flow_diag(2))} ms";
+        string detail=stale ? "새 프레임 대기 중" : $"표시 생략 {a[7]}장  ·  지연 +{delay} ms  ·  평균 {Ms(dMean)}  ·  P95 {Ms(dP95)}  ·  최대 {Ms(dMax)} ms";
+        string last=notice!=""?notice:cfgBusy?"화질을 자동으로 조정하는 중":stale?$"소리 {audio}"
+            :$"소리 {audio}  ·  폰 +{Math.Max(0,dPhone)}  ·  전송 +{Math.Max(0,dLink)} ms  ·  대기열 {Ms(dDepth)}개 / {Ms(dAge)} ms"+(dIdr>0?$"  ·  키프레임 복구 {dIdr}회":"");
         string gs=wireless?"":gpu.Status;   // 소리·발열 진단은 그대로 두고 GPU 상태만 덧붙인다
-        string ad=AdaptiveText(now);
+        string ad=AutoText(now);
         Notify($"{a[1]} × {a[2]}  ·  {mode}\n{detail}\n{last}"+(gs==""?"":"\n"+gs)+(ad==""?"":"\n"+ad));
-        string status=$"{output}  ·  {mode}  ·  {(stale?"—":$"+{delay} ms")}  ·  {heat}"+(gs==""?"":"  ·  "+gs)+(ad==""?"":"  ·  "+ad);
+        string status=$"{output}  ·  {mode}  ·  {(stale?"—":$"+{delay} ms")}  ·  P95 {Ms(dP95)} / 최대 {Ms(dMax)} ms  ·  큐 {Ms(dDepth)}개 {Ms(dAge)} ms  ·  {heat}"+(gs==""?"":"  ·  "+gs)+(ad==""?"":"  ·  "+ad);
         w.UpdateFrame(a[1],a[2],opt.ShowStats?status:severity>=3?heat:"");
     }
 }

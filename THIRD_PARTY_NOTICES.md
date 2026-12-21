@@ -8,6 +8,7 @@ Genymobile scrcpy v3.3.3, Copyright (C) 2018 Genymobile; Copyright (C) 2018–20
 Upstream: https://github.com/Genymobile/scrcpy/tree/v3.3.3
 
 Corresponding modified server source is vendored in `server/` and its build recipe in `build-server.ps1`. Modifications are marked in the affected files:
+- Options.java, opengl/OpenGLRunner.java: modified for the 0.2.0 server changes (see the marked modifications in each file).
 - control/Controller.java, ControlMessage.java, ControlMessageReader.java: additional same-session capture size/FPS controls.
 - device/Streamer.java: stream metadata/timing adaptations.
 - video/ScreenCapture.java, SurfaceCapture.java, SurfaceEncoder.java: size/FPS changes, encoder restart and low-latency tuning.

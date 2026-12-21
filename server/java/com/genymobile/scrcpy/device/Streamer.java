@@ -24,7 +24,33 @@ public final class Streamer {
     private final boolean sendCodecMeta;
     private final boolean sendFrameMeta;
 
-    private final ByteBuffer headerBuffer = ByteBuffer.allocate(20);
+    // Video: 32 bytes (pts+flags 8, length 4, emitted_us 8, reqId 4, fpsLimit 2, targetMbps 2, result 4). Audio: 12 bytes (unchanged).
+    private final ByteBuffer headerBuffer = ByteBuffer.allocate(32);
+
+    // Latest video control echo (read atomically under ackLock for every video packet; written by the encoder thread).
+    // result: 0 initial, 1 accepted and configured (NOT the measured FPS), -1 rejected, -2 dynamic controls unsupported/failed
+    private final Object ackLock = new Object();
+    private int ackReqId;
+    private int ackFpsLimit;
+    private int ackTargetMbps;
+    private int ackResult;
+
+    public void setVideoAck(int reqId, int fpsLimit, int targetMbps, int result) {
+        synchronized (ackLock) {
+            ackReqId = reqId;
+            ackFpsLimit = fpsLimit & 0xFFFF;
+            ackTargetMbps = targetMbps & 0xFFFF;
+            ackResult = result;
+        }
+    }
+
+    /** Update the echoed settings only (reqId/result untouched), e.g. after a legacy type 19 change. */
+    public void setVideoSettings(int fpsLimit, int targetMbps) {
+        synchronized (ackLock) {
+            ackFpsLimit = fpsLimit & 0xFFFF;
+            ackTargetMbps = targetMbps & 0xFFFF;
+        }
+    }
 
     public Streamer(FileDescriptor fd, Codec codec, boolean sendCodecMeta, boolean sendFrameMeta) {
         this.fd = fd;
@@ -49,7 +75,7 @@ public final class Streamer {
     public void writeVideoHeader(Size videoSize) throws IOException {
         if (sendCodecMeta) {
             ByteBuffer buffer = ByteBuffer.allocate(12);
-            buffer.putInt(0x4e415232); // NAR2: AVC, additional encoder output timestamp per video packet
+            buffer.putInt(0x4e415233); // NAR3: AVC, 32-byte video packet header (emitted_us + control ACK echo)
             buffer.putInt(videoSize.getWidth());
             buffer.putInt(videoSize.getHeight());
             buffer.flip();
@@ -106,7 +132,15 @@ public final class Streamer {
 
         headerBuffer.putLong(ptsAndFlags);
         headerBuffer.putInt(packetSize);
-        if (!(codec instanceof AudioCodec)) headerBuffer.putLong(System.nanoTime()/1000L);
+        if (!(codec instanceof AudioCodec)) {
+            headerBuffer.putLong(System.nanoTime() / 1000L);
+            synchronized (ackLock) {
+                headerBuffer.putInt(ackReqId);
+                headerBuffer.putShort((short) ackFpsLimit);
+                headerBuffer.putShort((short) ackTargetMbps);
+                headerBuffer.putInt(ackResult);
+            }
+        }
         headerBuffer.flip();
         IO.writeFully(fd, headerBuffer);
     }

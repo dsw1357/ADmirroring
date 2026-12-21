@@ -60,6 +60,7 @@ public class Options {
     private boolean downsizeOnError = true;
     private boolean cleanup = true;
     private boolean powerOn = true;
+    private boolean latestFrame; // admirroring: experimental low latency SurfaceTexture capture route (opt-in)
 
     private NewDisplay newDisplay;
     private boolean vdDestroyContent = true;
@@ -226,6 +227,10 @@ public class Options {
 
     public boolean getPowerOn() {
         return powerOn;
+    }
+
+    public boolean getLatestFrame() {
+        return latestFrame;
     }
 
     public NewDisplay getNewDisplay() {
@@ -428,6 +433,9 @@ public class Options {
                     break;
                 case "power_on":
                     options.powerOn = Boolean.parseBoolean(value);
+                    break;
+                case "latest_frame":
+                    options.latestFrame = Boolean.parseBoolean(value);
                     break;
                 case "list_encoders":
                     options.listEncoders = Boolean.parseBoolean(value);

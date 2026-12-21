@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,15 +31,21 @@ public sealed class Settings {
     public int Mbps {get;set;}=10;
     public bool PcAudio {get;set;}=true;
     public bool ShowKeys {get;set;}=true;
-    public bool GuardDelay {get;set;}=true;
     public bool Software {get;set;}
     public bool ScreenOff {get;set;}
-    public bool Adaptive {get;set;}
     public bool Topmost {get;set;}
     public bool Mapping {get;set;}=true;
     public bool ShowStats {get;set;}=true;
+    // 통합 저지연 자동 조절(영상 크기·FPS·전송량·GPU 열·네트워크/Wi-Fi). 선택한 값은 항상 상한이다.
+    public bool AutoLatency {get;set;}=true;
+    // 명시적 옵트인: USB 연결에서 전면 게임의 FPS·해상도 배율 변경을 허용. 마이그레이션/가져오기/기본값으로 절대 켜지지 않는다.
     public bool GpuHeadroomOn {get;set;}
-    public bool WifiLowLatency {get;set;}=true;
+    // 실험: SurfaceTexture 기반 최신 프레임 우선 모드(flow_options latest).
+    public bool LatestFrame {get;set;}
+    // 레거시(0.2.0 이전) 필드: 마이그레이션 입력 전용이며 읽기만 한다. 저장하지 않고(기본값=false) 앱 로직에서 참조하지 않는다.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool GuardDelay {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool Adaptive {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool WifiLowLatency {get;set;}
     public string WifiLastEndpoint {get;set;}="";
     public string GamePackage {get;set;}="";
     static string FilePath => Path.Combine(AppStorage.LocalData,"Admirroring","settings.json");
@@ -50,15 +57,68 @@ public sealed class Settings {
         GamePackage=""; if(!WifiConnection.TryEndpoint(WifiLastEndpoint,out var endpoint))WifiLastEndpoint="";else WifiLastEndpoint=endpoint;
     }
     public static Settings Load(){
-        try {var s=JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath))??new(); s.Validate(); return s;}
+        try {return FromJson(File.ReadAllText(FilePath));}
         catch(Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException){return new();}
     }
+    // 저장된 JSON -> Settings. 저장된 AutoLatency 가 있으면 그 값이 모든 레거시 값보다 우선한다.
+    // 없으면 예전 GuardDelay(기본 true)/Adaptive/GpuHeadroomOn/WifiLowLatency(기본 true) 중 하나라도 켜져 있을 때 true.
+    // GpuHeadroomOn 은 저장된 값 그대로만 유지하며 마이그레이션이 새로 켜지 않는다.
+    internal static Settings FromJson(string json){
+        using var doc=JsonDocument.Parse(json);
+        var root=doc.RootElement;
+        if(root.ValueKind!=JsonValueKind.Object)return new();
+        var s=JsonSerializer.Deserialize<Settings>(json)??new();
+        bool Flag(string name,bool fallback)=>root.TryGetProperty(name,out var v)&&(v.ValueKind==JsonValueKind.True||v.ValueKind==JsonValueKind.False)?v.GetBoolean():fallback;
+        bool hasAuto=root.TryGetProperty("AutoLatency",out var a)&&(a.ValueKind==JsonValueKind.True||a.ValueKind==JsonValueKind.False);
+        if(!hasAuto)s.AutoLatency=Flag("GuardDelay",true)||Flag("Adaptive",false)||Flag("WifiLowLatency",true)||s.GpuHeadroomOn;
+        s.GuardDelay=false;s.Adaptive=false;s.WifiLowLatency=false;
+        s.Validate(); return s;
+    }
+    internal string ToJson()=>JsonSerializer.Serialize(this,new JsonSerializerOptions{WriteIndented=true});
     public void Save(){
         Validate(); Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        File.WriteAllText(FilePath+".new",JsonSerializer.Serialize(this,new JsonSerializerOptions{WriteIndented=true}));
+        File.WriteAllText(FilePath+".new",ToJson());
         File.Move(FilePath+".new",FilePath,true);
     }
 }
+#if CHECKS
+// 설정 마이그레이션 정적 회귀 검사(파일/ADB/기기 없이 실행). 실패하면 InvalidOperationException, 성공하면 검사 개수를 반환한다.
+internal static class SettingsMigrationChecks {
+    static int count;
+    static void Ok(bool cond,string name){count++; if(!cond)throw new InvalidOperationException("Settings 마이그레이션 검사 실패: "+name);}
+    internal static int Run(){
+        count=0;
+        var d=Settings.FromJson("{}");
+        Ok(d.AutoLatency&&!d.GpuHeadroomOn&&!d.LatestFrame,"빈 파일 기본값(AutoLatency만 켜짐)");
+        Ok(new Settings().AutoLatency&&!new Settings().GpuHeadroomOn&&!new Settings().LatestFrame,"새 설정 기본값");
+        var n=Settings.FromJson("null");
+        Ok(n.AutoLatency&&!n.GpuHeadroomOn,"null JSON 기본값");
+        var allOff=Settings.FromJson("{\"GuardDelay\":false,\"Adaptive\":false,\"WifiLowLatency\":false,\"GpuHeadroomOn\":false}");
+        Ok(!allOff.AutoLatency&&!allOff.GpuHeadroomOn,"레거시 전부 꺼짐 -> AutoLatency 꺼짐");
+        var adaptive=Settings.FromJson("{\"GuardDelay\":false,\"Adaptive\":true,\"WifiLowLatency\":false}");
+        Ok(adaptive.AutoLatency&&!adaptive.GpuHeadroomOn,"Adaptive만 켜짐 -> AutoLatency 켜짐, GpuHeadroomOn 새로 켜지 않음");
+        var guard=Settings.FromJson("{\"GuardDelay\":true,\"Adaptive\":false,\"WifiLowLatency\":false}");
+        Ok(guard.AutoLatency&&!guard.GpuHeadroomOn,"GuardDelay만 켜짐");
+        var wifi=Settings.FromJson("{\"GuardDelay\":false,\"Adaptive\":false,\"WifiLowLatency\":true,\"GpuHeadroomOn\":false}");
+        Ok(wifi.AutoLatency&&!wifi.GpuHeadroomOn,"WifiLowLatency만 켜짐");
+        var gpu=Settings.FromJson("{\"GuardDelay\":false,\"Adaptive\":false,\"WifiLowLatency\":false,\"GpuHeadroomOn\":true}");
+        Ok(gpu.AutoLatency&&gpu.GpuHeadroomOn,"GpuHeadroomOn만 켜짐 -> AutoLatency 켜짐, 기존 옵트인 유지");
+        var off=Settings.FromJson("{\"GuardDelay\":true,\"Adaptive\":true,\"WifiLowLatency\":true,\"GpuHeadroomOn\":false,\"AutoLatency\":false}");
+        Ok(!off.AutoLatency&&!off.GpuHeadroomOn,"저장된 AutoLatency=false 가 모든 레거시 값을 덮어씀");
+        var on=Settings.FromJson("{\"GuardDelay\":false,\"Adaptive\":false,\"WifiLowLatency\":false,\"AutoLatency\":true}");
+        Ok(on.AutoLatency,"저장된 AutoLatency=true 유지");
+        var onlySize=Settings.FromJson("{\"Size\":1280}");
+        Ok(onlySize.AutoLatency&&onlySize.Size==1280&&!onlySize.GpuHeadroomOn,"레거시 키가 없는 예전 파일(옛 기본값 true) -> AutoLatency 켜짐");
+        string json=Settings.FromJson("{\"GuardDelay\":true,\"Adaptive\":true,\"WifiLowLatency\":true}").ToJson();
+        Ok(json.Contains("\"AutoLatency\": true",StringComparison.Ordinal)&&!json.Contains("\"GuardDelay\"",StringComparison.Ordinal)&&!json.Contains("\"Adaptive\"",StringComparison.Ordinal)&&!json.Contains("\"WifiLowLatency\"",StringComparison.Ordinal),"저장 JSON에 AutoLatency만 쓰고 레거시 키는 쓰지 않음");
+        var round=Settings.FromJson(new Settings{AutoLatency=false}.ToJson());
+        Ok(!round.AutoLatency&&!round.GpuHeadroomOn&&!round.LatestFrame,"AutoLatency=false 저장/재로드 후에도 유지");
+        var latest=Settings.FromJson("{\"LatestFrame\":true}");
+        Ok(latest.LatestFrame&&latest.AutoLatency&&!latest.GpuHeadroomOn,"LatestFrame 명시 값만 유지");
+        return count;
+    }
+}
+#endif
 // 지금 전면에 있는 게임 하나(자동 감지)에만 Android 게임별 FPS 목표(40)를 요청해 폰 GPU 여유를 만든다.
 // 적용 전에 복구 기록(journal)을 먼저 남기고, 미러링이 끝나거나 다음 실행에서 원래 게임 모드로 되돌린다.
 // 모르는 값(GPU 사용률, 게임 모드)은 "지원 안 함"으로 보고 폰에 아무것도 쓰지 않는다.
@@ -69,6 +129,11 @@ public static class Native {
         [MarshalAs(UnmanagedType.LPUTF8Str)]string serial,IntPtr hwnd,int size,int fps,int mbps,int software,int screenoff,int audio);
     [DllImport("flow",CallingConvention=C)] public static extern int flow_resize(int size);
     [DllImport("flow",CallingConvention=C)] public static extern int flow_diag(int kind);
+    // 0 큐에 넣음, 음수 실패. 모든 인자는 32비트 int.
+    [DllImport("flow",CallingConvention=C)] public static extern int flow_config(int req,int size,int fps,int mbps,int flags);
+    // flow_start 직전에 호출한다. latest=1 실험적 SurfaceTexture 최신 프레임, automatic=1 반응형 키프레임 복구.
+    [DllImport("flow",CallingConvention=C)] public static extern void flow_options(int latest,int automatic);
+    public static void ApplyOptions(Settings s)=>flow_options(s.LatestFrame?1:0,s.AutoLatency?1:0);
     // 0 큐에 넣음, -1 세션 비활성, -2 범위 오류(0..120만 허용), -3 큐 가득. 0 = 시작 시 max_fps 복원, 1..120 = 지정값.
     [DllImport("flow",CallingConvention=C)] public static extern int flow_capture_fps(int fps);
     [DllImport("flow",CallingConvention=C)] public static extern void flow_stop();
@@ -82,6 +147,11 @@ public static class Native {
     [DllImport("flow",CallingConvention=C)] public static extern int flow_macro_pending(int id);
     [DllImport("flow",CallingConvention=C)] public static extern int flow_key(int action,int androidcode,int meta);
     [DllImport("flow",CallingConvention=C)] public static extern void flow_power(int on);
+}
+// flow_diag 인덱스(0..4 기존 값은 그대로). 13/14/17 은 프레임마다 갱신되며 긴급 대응 판단에 쓴다.
+public static class FlowDiag {
+    public const int LastAckId=5, FpsLimit=6, Mbps=7, Result=8, QueueDepth=9, OldestWaitMs=10, DelayP95Ms=11, IdrFlushRecoveries=12,
+        Over70Ms=13, Over120Ms=14, Max30sMs=15, LastPacketAgeMs=16, Over250Ms=17, Mean30sMs=18;
 }
 public sealed record Device(string Serial,string Model,string State){
     public bool IsWireless => Serial.Contains(':')||Serial.Contains("_adb-tls-");

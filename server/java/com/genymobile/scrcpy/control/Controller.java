@@ -331,10 +331,22 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 startAppAsync(msg.getText());
                 break;
             case ControlMessage.TYPE_ADMIRRORING_SIZE:
-                int limit=msg.getCaptureLimit();
-                if (surfaceCapture != null && (limit==0 || (limit>=240 && limit<=4320))
-                        && surfaceCapture.setMaxSize(limit)) {
-                    surfaceCapture.requestInvalidate();
+                if (surfaceCapture != null) {
+                    // Legacy: validated, applied, then invalidated (also tracked so that type 20 sees the real current size)
+                    surfaceCapture.requestMaxSize(msg.getCaptureLimit());
+                }
+                break;
+            case ControlMessage.TYPE_ADMIRRORING_VIDEO:
+                // Never blocks: only enqueues (latest wins); the encoder thread applies it and ACKs through the video packet headers
+                if (surfaceCapture != null) {
+                    surfaceCapture.submitVideoRequest(msg.getReqId(), msg.getReqMaxSize(), msg.getReqFps(), msg.getReqMbps(),
+                            msg.getReqFlags());
+                }
+                break;
+            case ControlMessage.TYPE_ADMIRRORING_SYNC:
+                // Independent IDR request: only sets a coalesced flag (never blocks); the encoder thread applies it, no ACK
+                if (surfaceCapture != null) {
+                    surfaceCapture.requestSyncFrame();
                 }
                 break;
             case ControlMessage.TYPE_ADMIRRORING_FPS:

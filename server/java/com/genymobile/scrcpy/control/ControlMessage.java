@@ -31,6 +31,29 @@ public final class ControlMessage {
     /** admirroring: bounded dynamic capture/encoder max-fps (u16 BE; 0 = restore the launch max_fps). */
     public static final int TYPE_ADMIRRORING_FPS = 19;
     public static final int ADMIRRORING_FPS_MAX = 120;
+    /** admirroring: atomic video request (12 bytes: type, reqId u32, maxSize u16, fps u16, Mbps u16, flags u8). */
+    public static final int TYPE_ADMIRRORING_VIDEO = 20;
+    /** admirroring: independent IDR (sync frame) request. Exactly one byte (the type), no body, no ACK. */
+    public static final int TYPE_ADMIRRORING_SYNC = 21;
+    private int reqId;
+    private int reqMaxSize;
+    private int reqFps;
+    private int reqMbps;
+    private int reqFlags;
+    public int getReqId() { return reqId; }
+    public int getReqMaxSize() { return reqMaxSize; }
+    public int getReqFps() { return reqFps; }
+    public int getReqMbps() { return reqMbps; }
+    public int getReqFlags() { return reqFlags; }
+    public static ControlMessage admirroringVideo(int reqId, int maxSize, int fps, int mbps, int flags) {
+        ControlMessage msg = createEmpty(TYPE_ADMIRRORING_VIDEO);
+        msg.reqId = reqId;
+        msg.reqMaxSize = maxSize;
+        msg.reqFps = fps;
+        msg.reqMbps = mbps;
+        msg.reqFlags = flags;
+        return msg;
+    }
     private int captureFps;
     public int getCaptureFps() { return captureFps; }
     public static ControlMessage admirroringFps(int fps) {

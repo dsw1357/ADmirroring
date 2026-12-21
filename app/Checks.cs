@@ -7,7 +7,7 @@ using System.Windows;
 using System.Windows.Input;
 namespace Admirroring;
 public partial class MainWindow {
-    internal bool LayoutPreview; internal void IsolateTest(){host.Offscreen=true;settings.ScreenOff=false;settings.Adaptive=false;settings.Software=false;settings.Topmost=false;settings.GpuHeadroomOn=false;}
+    internal bool LayoutPreview; internal void IsolateTest(bool preview=false){host.Offscreen=true;settings.ScreenOff=false;settings.AutoLatency=preview;settings.LatestFrame=false;settings.Software=false;settings.Topmost=false;settings.GpuHeadroomOn=false;}
     internal async Task CheckUi(){
         IsolateTest();
         Show();

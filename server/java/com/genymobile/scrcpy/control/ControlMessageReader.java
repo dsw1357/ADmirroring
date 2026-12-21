@@ -29,6 +29,14 @@ public class ControlMessageReader {
         switch (type) {
             case ControlMessage.TYPE_ADMIRRORING_SIZE:
                 return ControlMessage.admirroringSize(dis.readUnsignedShort());
+            case ControlMessage.TYPE_ADMIRRORING_VIDEO: {
+                int reqId = dis.readInt(); // validated (1..INT_MAX) by the capture, so a bad request never desyncs the stream
+                int maxSize = dis.readUnsignedShort();
+                int fps = dis.readUnsignedShort();
+                int mbps = dis.readUnsignedShort();
+                int flags = dis.readUnsignedByte();
+                return ControlMessage.admirroringVideo(reqId, maxSize, fps, mbps, flags);
+            }
             case ControlMessage.TYPE_ADMIRRORING_FPS:
                 return ControlMessage.admirroringFps(dis.readUnsignedShort());
             case ControlMessage.TYPE_INJECT_KEYCODE:
@@ -53,6 +61,7 @@ public class ControlMessageReader {
             case ControlMessage.TYPE_ROTATE_DEVICE:
             case ControlMessage.TYPE_OPEN_HARD_KEYBOARD_SETTINGS:
             case ControlMessage.TYPE_RESET_VIDEO:
+            case ControlMessage.TYPE_ADMIRRORING_SYNC:
                 return ControlMessage.createEmpty(type);
             case ControlMessage.TYPE_UHID_CREATE:
                 return parseUhidCreate();

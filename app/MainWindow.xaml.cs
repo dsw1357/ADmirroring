@@ -24,6 +24,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer poll;
     private readonly Style? primaryStyle;
 
+    // XAML 의 x:Name 은 검사 호환을 위해 GuardDelayBox 로 유지된 통합 '저지연 자동 조절' 체크박스다.
+    private CheckBox AutoLatencyBox => GuardDelayBox;
+
     private Device[] devices = Array.Empty<Device>();
     private Device? activeDevice;
     private Task? pendingStart;
@@ -139,11 +142,11 @@ public partial class MainWindow : Window
         MappingBox.IsChecked = settings.Mapping;
         SoftwareBox.IsChecked = settings.Software;
         ScreenOffBox.IsChecked = settings.ScreenOff;
-        AdaptiveBox.IsChecked = settings.Adaptive;
         TopmostBox.IsChecked = settings.Topmost;
         StatsBox.IsChecked = settings.ShowStats;
         PcAudioBox.IsChecked = settings.PcAudio;
-        GuardDelayBox.IsChecked = settings.GuardDelay;
+        AutoLatencyBox.IsChecked = settings.AutoLatency;
+        LatestFrameBox.IsChecked = settings.LatestFrame;
         ShowKeysBox.IsChecked = settings.ShowKeys;
         GpuHeadroomBox.IsChecked = settings.GpuHeadroomOn;
         SizeBox.Text = settings.Size.ToString(CultureInfo.InvariantCulture);
@@ -172,10 +175,10 @@ public partial class MainWindow : Window
         settings.Mapping = mappingOn;
         settings.ShowKeys = ShowKeysBox.IsChecked == true;
         settings.PcAudio = PcAudioBox.IsChecked == true;
-        settings.GuardDelay = GuardDelayBox.IsChecked == true;
+        settings.AutoLatency = AutoLatencyBox.IsChecked == true;
+        settings.LatestFrame = LatestFrameBox.IsChecked == true;
         settings.Software = SoftwareBox.IsChecked == true;
         settings.ScreenOff = ScreenOffBox.IsChecked == true;
-        settings.Adaptive = AdaptiveBox.IsChecked == true;
         settings.Topmost = TopmostBox.IsChecked == true;
         settings.ShowStats = StatsBox.IsChecked == true;
         CommitGpu();
@@ -342,7 +345,7 @@ public partial class MainWindow : Window
     // ---------- 기기 ----------
 
     private void About_Click(object sender,RoutedEventArgs e) =>
-        MessageBox.Show(this,"admirroring 0.1.2\nApache-2.0 · Windows USB / Wi-Fi Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(this,"admirroring 0.2.0\nApache-2.0 · Windows USB / Wi-Fi Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
 
     private async Task RefreshDevicesAsync(string? preferredSerial = null)
     {
@@ -419,9 +422,9 @@ public partial class MainWindow : Window
     private async void Wifi_Click(object sender,RoutedEventArgs e)
     {
         if(discovering||host.Running||starting||stopping||closing)return;
-        var dlg=new WifiDialog(this,settings.WifiLastEndpoint,settings.WifiLowLatency);
+        var dlg=new WifiDialog(this,settings.WifiLastEndpoint);
         dlg.ShowDialog();
-        settings.WifiLastEndpoint=dlg.LastEndpoint;settings.WifiLowLatency=dlg.LowLatency;Persist();
+        settings.WifiLastEndpoint=dlg.LastEndpoint;Persist();
         await RefreshDevicesAsync(dlg.ConnectedSerial);
     }
 
@@ -643,9 +646,9 @@ public partial class MainWindow : Window
 
         if (heatWarn)
         {
-            HeatNote.Text = settings.Adaptive
-                ? "폰이 뜨거워 성능을 제한하고 있어요. 이 상태가 오래 이어지면 연결을 유지한 채 해상도를 낮춥니다."
-                : "폰이 뜨거워 성능을 제한하고 있어요. 케이스를 벗기거나 화질을 낮춰 보세요.";
+            HeatNote.Text = settings.AutoLatency
+                ? "폰이 뜨거워 성능을 제한하고 있어요. 저지연 자동 조절이 연결을 유지한 채 영상 크기·FPS·전송량을 필요한 만큼 낮춰요."
+                : "폰이 뜨거워 성능을 제한하고 있어요. 케이스를 벗기거나 화질을 낮추고, ‘저지연 자동 조절’을 켜 보세요.";
             HeatNote.Visibility = Visibility.Visible;
         }
         else
@@ -661,11 +664,11 @@ public partial class MainWindow : Window
         string footer;
         if (notice.Length > 0) footer = notice;
         else if (closing) footer = "플레이어를 정리하고 종료하는 중입니다…";
-        else if (running || starting) footer = $"{activeDevice}  ·  {(activeDevice?.IsWireless==true&&settings.WifiLowLatency?WifiPolicy.InitialMbps(settings.Mbps):settings.Mbps)} Mbps";
+        else if (running || starting) footer = $"{activeDevice}  ·  {(activeDevice?.IsWireless==true&&settings.AutoLatency?WifiPolicy.InitialMbps(settings.Mbps):settings.Mbps)} Mbps";
         else if (dependencyProgress is not null) footer = dependencyProgress;
         else if (discovering) footer = "연결된 기기를 찾는 중입니다…";
         else if (!ready) footer = "시작하려면 사용할 수 있는 기기를 먼저 선택해 주세요.";
-        else footer = $"{device} · {Describe(settings)}"+(device?.IsWireless==true&&settings.WifiLowLatency?" · Wi-Fi 저지연 (최대 1280/60fps/6Mbps)":"");
+        else footer = $"{device} · {Describe(settings)}"+(device?.IsWireless==true&&settings.AutoLatency?" · Wi-Fi 저지연 (선택값 이하, 최대 1280/60fps/6Mbps)":"");
         FooterText.Text = footer;
 
         if (closing)
@@ -714,7 +717,7 @@ public partial class MainWindow : Window
 
         return device.State switch
         {
-            "device" => device.IsWireless && settings.WifiLowLatency ? "Wi-Fi 저지연 프로필 적용 예정 · USB 설정은 유지됩니다." : "",
+            "device" => device.IsWireless && settings.AutoLatency ? "Wi-Fi 저지연 프로필 적용 예정 · 선택한 값이 상한이며 USB 설정은 유지됩니다." : "",
             "unauthorized" => "폰 화면의 ‘USB 디버깅을 허용하시겠습니까?’ 창에서 ‘허용’을 누른 뒤 새로 고침해 주세요.",
             "offline" => "기기가 오프라인이에요. USB 케이블 또는 Wi-Fi 연결을 확인한 뒤 새로 고침해 주세요.",
             _ => $"기기 상태가 ‘{device.State}’이라 사용할 수 없어요. 케이블을 다시 꽂고 새로 고침해 주세요.",

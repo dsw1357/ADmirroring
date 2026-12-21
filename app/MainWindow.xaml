@@ -89,7 +89,7 @@
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock Text="admirroring" FontSize="28" FontWeight="Bold"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB / Wi-Fi Android mirroring · v0.1.2" Margin="0,1,0,0"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="Windows · USB / Wi-Fi Android mirroring · v0.2.0" Margin="0,1,0,0"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
@@ -165,7 +165,7 @@
                         <StackPanel>
                             <TextBlock Style="{StaticResource SectionTitle}" Text="실시간 성능" Margin="0,0,0,6"/>
                             <TextBlock x:Name="StatusText" Text="연결 안 됨" FontSize="14" FontWeight="SemiBold"
-                                       Background="Transparent" MinHeight="60"
+                                       Background="Transparent"
                                        LineHeight="20" LineStackingStrategy="BlockLineHeight"
                                        TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                                        ToolTip="상대 지연(기기·USB 평균)은 각각 자기 최소값 대비 늘어난 만큼입니다. 두 값은 더하는 값이 아니며, 입력부터 화면 표시까지의 전체 지연(end-to-end)도 아닙니다."/>
@@ -219,7 +219,7 @@
                 <Grid x:Name="PlayOptions" Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="1.4*"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
@@ -231,12 +231,15 @@
                             <TextBlock Style="{StaticResource Hint}" Text="폰 소리를 PC로 들려줘요. 폰은 조용할 수 있어요."/>
                         </StackPanel>
                     </CheckBox>
+                    <!-- x:Name 은 검사 호환을 위해 GuardDelayBox 를 유지한다. 통합 '저지연 자동 조절'(Settings.AutoLatency). -->
                     <CheckBox x:Name="GuardDelayBox" Grid.Column="1" Margin="0,0,16,0" VerticalContentAlignment="Top"
                               Click="Option_Click"
-                              ToolTip="지연이 쌓이면 영상 크기만 잠시 줄여 따라잡습니다. 소리와 조작은 그대로 유지되고, 플레이어의 ‘화질 복원’ 버튼으로 바로 되돌릴 수 있어요. 끄면 지연이 생겨도 원본 선명도를 그대로 유지합니다.">
+                              ToolTipService.ShowDuration="30000"
+                              AutomationProperties.Name="저지연 자동 조절"
+                              ToolTip="지연이 쌓이거나 폰의 GPU·발열, Wi-Fi를 포함한 네트워크 상태가 나빠지면 영상 크기·FPS·전송량(비트레이트)을 자동으로 낮추고, 안정되면 단계적으로 되돌립니다. 선택한 크기·FPS·전송량은 언제나 상한이며 그 이상으로 올리지 않습니다. 소리와 조작은 그대로 유지돼요. Wi-Fi에서는 저지연 기본 프로필(최대 1280 · 60fps · 6Mbps)이 함께 적용됩니다. 끄면 선택한 값을 그대로 유지하고 자동으로 조절하지 않아요.">
                         <StackPanel>
-                            <TextBlock Text="전투 지연 자동 완화"/>
-                            <TextBlock Style="{StaticResource Hint}" Text="지연되면 영상만 잠시 줄여요. 끄면 원본 선명도를 유지해요."/>
+                            <TextBlock Text="저지연 자동 조절"/>
+                            <TextBlock Style="{StaticResource Hint}" Text="지연·발열·GPU·네트워크(Wi-Fi 포함)에 맞춰 크기·FPS·전송량을 자동으로 조절해요. 선택한 값이 상한이에요."/>
                         </StackPanel>
                     </CheckBox>
                     <CheckBox x:Name="ShowKeysBox" Grid.Column="2" VerticalContentAlignment="Top"
@@ -437,25 +440,26 @@
                                     <TextBlock Style="{StaticResource Hint}" Text="연결하는 동안 폰 화면을 꺼서 발열을 줄여요."/>
                                 </StackPanel>
                             </CheckBox>
-                            <CheckBox x:Name="AdaptiveBox" Margin="0,0,16,16" VerticalContentAlignment="Top" Click="Option_Click"
-                                      ToolTip="발열 경고가 오래 이어지면 USB 연결을 끊지 않고 영상 해상도를 낮춥니다.">
-                                <StackPanel>
-                                    <TextBlock Text="발열 시 해상도 낮추기"/>
-                                    <TextBlock Style="{StaticResource Hint}" Text="발열 경고가 오래 이어지면 연결을 유지한 채 해상도를 낮춰요."/>
-                                </StackPanel>
-                            </CheckBox>
-                            <CheckBox x:Name="TopmostBox" Margin="0,0,0,16" VerticalContentAlignment="Top" Click="Option_Click"
+                            <CheckBox x:Name="TopmostBox" Margin="0,0,16,16" VerticalContentAlignment="Top" Click="Option_Click"
                                       ToolTip="게임 창을 다른 창 위에 항상 보여 줍니다.">
                                 <StackPanel>
                                     <TextBlock Text="항상 위에 표시"/>
                                     <TextBlock Style="{StaticResource Hint}" Text="게임 창이 다른 창 뒤로 가지 않아요."/>
                                 </StackPanel>
                             </CheckBox>
-                            <CheckBox x:Name="StatsBox" Margin="0,0,16,0" VerticalContentAlignment="Top" Click="Option_Click"
+                            <CheckBox x:Name="StatsBox" Margin="0,0,0,16" VerticalContentAlignment="Top" Click="Option_Click"
                                       ToolTip="게임 창에서도 출력과 처리 시간 등 성능 수치를 보여 줍니다.">
                                 <StackPanel>
                                     <TextBlock Text="통계 표시"/>
                                     <TextBlock Style="{StaticResource Hint}" Text="게임 창에서도 성능 수치를 보여 줘요."/>
+                                </StackPanel>
+                            </CheckBox>
+                            <CheckBox x:Name="LatestFrameBox" Margin="0,0,16,0" VerticalContentAlignment="Top" Click="Option_Click"
+                                      ToolTipService.ShowDuration="30000"
+                                      ToolTip="실험 기능입니다. SurfaceTexture 방식으로 가장 최근 프레임을 우선 표시해 지연을 줄여 봅니다. 기기에 따라 화면이 깨지거나 시작이 실패할 수 있으니, 문제가 생기면 끄세요. 다음 미러링 시작부터 적용돼요.">
+                                <StackPanel>
+                                    <TextBlock Text="최신 프레임 우선 (실험)"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="가장 최근 화면을 우선 표시해요. 화면이 불안정하면 끄세요."/>
                                 </StackPanel>
                             </CheckBox>
                         </UniformGrid>
@@ -463,14 +467,16 @@
                         <Border Height="1" Background="{StaticResource AdmirroringLine}" Margin="0,16,0,0"/>
                         <StackPanel Margin="0,14,0,0">
                             <CheckBox x:Name="GpuHeadroomBox" VerticalContentAlignment="Top" Click="Option_Click"
-                                      ToolTip="GPU 부하·클럭·열·지연에 따라 미러링 해상도와 FPS를 적응형으로 조절하고, 지원하는 전면 게임의 FPS 상한을 요청합니다.">
+                                      ToolTipService.ShowDuration="30000"
+                                      AutomationProperties.Name="게임 FPS·배율 조절 허용"
+                                      ToolTip="USB로 연결한 폰에서 지금 전면에 있는 게임 하나에 한해, Android 게임 모드의 FPS 상한과 해상도 배율 변경을 요청하도록 허용합니다. 직접 켠 경우에만 동작하며 자동으로 켜지지 않아요. 미러링을 끝내거나 앱을 전환하면 원래 설정으로 복원합니다. Wi-Fi 연결에서는 사용되지 않습니다.">
                                 <StackPanel>
-                                    <TextBlock Text="GPU 여유 확보 모드"/>
-                                    <TextBlock Style="{StaticResource Hint}" Text="열·GPU·지연을 함께 판단해 미러링 화질과 FPS를 조절해요."/>
+                                    <TextBlock Text="게임 FPS·배율 조절 허용 (USB 전용)"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="직접 켠 경우에만, USB로 연결한 전면 게임의 FPS·해상도 배율을 조절해요."/>
                                 </StackPanel>
                             </CheckBox>
                             <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0"
-                                       Text="지속 GPU 과부하·클럭 상한·열 상태·상대 지연에 따라 미러링을 단계적으로 낮추고, 정상 상태가 30초 지속되면 복구합니다. 지원되는 전면 게임은 GPU 90% 이상 및 지연 발생 시 FPS 최대 40을 요청합니다. 게임 해상도 배율은 재시작이 필요할 수 있어요. 종료 또는 앱 전환 시 게임 설정을 복원하며, 이 모드 사용 중에는 기존 자동 화질 조절 대신 통합 제어가 동작합니다."/>
+                                       Text="기본값은 꺼짐이며, 켜지 않으면 폰의 게임 설정은 절대 바꾸지 않아요. 이전 버전에서 업데이트하거나 설정을 가져와도 자동으로 켜지지 않습니다. ‘저지연 자동 조절’이 켜져 있고 USB로 연결했을 때, 지원되는 전면 게임에서만 쓰여요. 게임 해상도 배율은 게임을 다시 시작해야 적용될 수 있고, 종료하거나 앱을 전환하면 원래대로 복원합니다. 미러링 영상의 크기·FPS·전송량 조절과는 별개의 허용이에요."/>
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>

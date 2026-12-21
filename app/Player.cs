@@ -75,16 +75,23 @@ public sealed partial class Player : Window
     // 영상 렌더링용 자식 창. Loaded 이후 유효하다.
     public IntPtr SurfaceHandle => _surface.Handle;
 
-    // 4Hz로 호출. 영상 크기가 바뀌면 눌린 입력을 먼저 모두 뗀다.
-    public void UpdateFrame(int width, int height, string status)
+    // 4Hz로 호출. 영상 크기가 바뀌면 이전 크기에서 터치를 먼저 떼고, 아직 눌린 키/드래그는 새 크기에서 이어 간다.
+    // 영상이 끊기면(0x0) 전부 뗀다. 전환(BeginVideoTransition) 중이면 크기만 기록하고 복원은 EndVideoTransition에서 한다.
+    internal void SyncFrameDimensions(int width, int height)
     {
         width = Math.Max(0, width); height = Math.Max(0, height);
+        ExpireTransition();
         if (width != _vw || height != _vh)
         {
-            ReleaseInputs();
-            _vw = width; _vh = height;
+            if (width <= 0 || height <= 0) { ReleaseInputs(); _vw = width; _vh = height; }
+            else if (_transition) { _vw = width; _vh = height; }
+            else { SuspendInputs(); _vw = width; _vh = height; ResumeInputs(); }
             RefreshOverlay();
         }
+    }
+    public void UpdateFrame(int width, int height, string status)
+    {
+        SyncFrameDimensions(width, height);
         var res = _vw > 0 ? $"{_vw}×{_vh}" : "영상 대기 중";
         Title = _vw > 0 ? $"admirroring  {res}" : "admirroring";
         _status.Foreground=status.Contains("제한 3단계")||status.Contains("제한 4단계")||status.Contains("제한 5단계")||status.Contains("제한 6단계")?Thermal:Dim;
@@ -102,6 +109,7 @@ public sealed partial class Player : Window
         if (_stickId >= 0) Touch(1, _stickId, _stickAt.X, _stickAt.Y);
         _stickId = -1;
         _wasd.Clear();
+        _resumeKeys.Clear();   // 복원 대기 중인 논리 상태도 버린다 (AltTab, 편집, 연결 끊김 등)
         EndMouse(0, 0, false);
         foreach (var code in _android.Values) Native.flow_key(1, code, 0);
         _android.Clear();
@@ -219,7 +227,11 @@ public sealed partial class Player : Window
 
     void Notify(string s) { _footText.Text = s; _note.Text = s; RefreshOverlay(); }
     void FocusStage() => Keyboard.Focus(_stage);
-    bool StageFocused => Keyboard.FocusedElement is null || Keyboard.FocusedElement == _stage || Keyboard.FocusedElement == this;
+    bool StageFocused =>
+#if CHECKS
+        _transitionLog != null ||
+#endif
+        Keyboard.FocusedElement is null || Keyboard.FocusedElement == _stage || Keyboard.FocusedElement == this;
     static void Tap(int code) { Native.flow_key(0, code, 0); Native.flow_key(1, code, 0); }
     static string P(double v) => v.ToString("0.000", CultureInfo.InvariantCulture);
 
@@ -310,13 +322,21 @@ public sealed partial class Player : Window
         base.OnPreviewKeyUp(e);
         var k = Real(e);
         if(SequenceEditing&&_recording&&_recordKeys.ContainsKey(k)){RecordMappedKey(k,false);e.Handled=true;return;}
-        if (_held.Remove(k, out var h)) { Touch(1, h.Id, h.X, h.Y); Free(h.Id); e.Handled = true; }
-        else if (_wasd.Remove(k)) { UpdateStick(); e.Handled = true; }
-        else if (_cameraHeld.Remove(k)) { e.Handled=true; }
-        else if (_map.Find(k)?.RepeatMs>0) e.Handled=true;
-        else if (_sequenceTriggerKeys.Remove(k)) e.Handled=true;
-        else if (_android.Remove(k, out var code)) { Native.flow_key(1, code, 0); e.Handled = true; }
+        if (KeyUpMapped(k)) e.Handled = true;
         RefreshOverlay();
+    }
+
+    // 키를 뗄 때의 상태 정리. 처리했으면 true. 전환 중에 뗀 키는 복원 대기에서 빼서 되살아나지 않게 한다.
+    bool KeyUpMapped(Key k)
+    {
+        if (_held.Remove(k, out var h)) { Touch(1, h.Id, h.X, h.Y); Free(h.Id); return true; }
+        if (_resumeKeys.Remove(k)) return true;
+        if (_wasd.Remove(k)) { UpdateStick(); return true; }
+        if (_cameraHeld.Remove(k)) return true;
+        if (_map.Find(k)?.RepeatMs>0) return true;
+        if (_sequenceTriggerKeys.Remove(k)) return true;
+        if (_android.Remove(k, out var code)) { Native.flow_key(1, code, 0); return true; }
+        return false;
     }
 
     // 매핑된 키만 처리한다. 처리하지 않은 키는 그대로 둔다.
@@ -324,11 +344,12 @@ public sealed partial class Player : Window
     {
         if (_vw <= 0 || _vh <= 0) return false;
         if (_map.Stick != null && KeyMapData.IsWasd(k)) { if (_wasd.Add(k)) UpdateStick(); return true; }
-        if (_map.Camera?.Uses(k)==true) { if(!repeat&&_cameraHeld.Add(k)) BeginCameraStroke(); return true; }
+        if (_map.Camera?.Uses(k)==true) { if(!repeat&&!_transition&&_cameraHeld.Add(k)) BeginCameraStroke(); return true; }
         if (_map.Find(k) is not { } b) return false;
-        if(b.RepeatMs>0){if(!repeat)ToggleAuto(k,b);return true;}
+        if(b.RepeatMs>0){if(!repeat&&!_transition)ToggleAuto(k,b);return true;}   // 매크로는 전환 중 시작/재시작하지 않는다
         if (!repeat && !_held.ContainsKey(k))
         {
+            if (_transition) { _resumeKeys.Add(k); return true; }   // 전환 중에는 논리 상태만 기록
             int id = Acquire();
             if (id >= 0) { _held[k] = (id, b.X, b.Y); Touch(0, id, b.X, b.Y); }
         }
@@ -338,8 +359,8 @@ public sealed partial class Player : Window
     // WASD 상태를 아날로그 스틱 터치로 바꾼다. 대각선은 길이를 1로 맞춘다.
     void UpdateStick()
     {
-        if (_map.Stick is not { } s) return;
-        int dx = (_wasd.Contains(Key.D) ? 1 : 0) - (_wasd.Contains(Key.A) ? 1 : 0);
+        if (_map.Stick is not { } s || _transition) return;   // 전환 중에는 _wasd 논리 상태만 유지, 복원 때 다시 그린다
+        int dx =(_wasd.Contains(Key.D) ? 1 : 0) - (_wasd.Contains(Key.A) ? 1 : 0);
         int dy = (_wasd.Contains(Key.S) ? 1 : 0) - (_wasd.Contains(Key.W) ? 1 : 0);
         if (dx == 0 && dy == 0)
         {
@@ -387,9 +408,10 @@ public sealed partial class Player : Window
 
     bool Touch(int action, int id, double nx, double ny)
     {
-        if (_vw <= 0 || _vh <= 0) return false;
+        if (_vw <= 0 || _vh <= 0 || _transition) return false;   // 전환 중에는 낡은/과도기 좌표를 보내지 않는다
         int x = Math.Clamp((int)Math.Round(nx * (_vw - 1)), 0, _vw - 1), y = Math.Clamp((int)Math.Round(ny * (_vh - 1)), 0, _vh - 1);
         #if CHECKS
+        if(_transitionLog!=null){_transitionLog.Add((action,id,x,y));return true;}
         if(touchLog!=null){touchLog.Add((action,id,x,y));return true;}
 #endif
         return Native.flow_touch(action, id, x, y, _vw, _vh)==0;
@@ -418,17 +440,10 @@ public sealed partial class Player : Window
                 if (_map.Stick!=null && KeyMapData.IsWasd(_armKey)) { _armKey=Key.None; Notify("스틱 방향 선택을 해제했습니다."); }
                 else if (_armKey != Key.None || _armStick || _armCamera!=null) PlaceArmed(px, py);
                 else if (_editor.Visibility == Visibility.Visible) Notify("터치에 사용할 키를 먼저 누르세요.");
-                else if (_mouseId < 0 && ToNorm(px, py, false, out var nx, out var ny))
-                {
-                    ManualActivity();
-                    if((_mouseId=Acquire())<0)break;
-                    _last = (nx, ny);
-                    _surface.Capture(true);
-                    Touch(0, _mouseId, nx, ny);
-                }
+                else if (ToNorm(px, py, false, out var nx, out var ny)) MouseDown(nx, ny);
                 break;
             case 0x200:   // WM_MOUSEMOVE
-                if (_mouseId >= 0 && ToNorm(px, py, true, out var mx, out var my)) { _last = (mx, my); Touch(2, _mouseId, mx, my); }
+                if (ToNorm(px, py, true, out var mx, out var my)) MouseMove(mx, my);
                 break;
             case 0x202: if(_mouseId>=0)ManualActivity(); EndMouse(px, py, true); break;   // WM_LBUTTONUP
             case 0x215: EndMouse(0, 0, false); break;    // WM_CAPTURECHANGED
@@ -440,8 +455,26 @@ public sealed partial class Player : Window
         return true;
     }
 
+    // 전환 중에는 새 드래그를 시작하지 않는다(낡은 레터박스 좌표). 이미 눌린 드래그는 _resumeMouse로 유지한다.
+    void MouseDown(double nx, double ny)
+    {
+        if (_mouseId >= 0 || _resumeMouse || _transition) return;
+        ManualActivity();
+        if ((_mouseId = Acquire()) < 0) return;
+        _last = (nx, ny);
+        _surface.Capture(true);
+        Touch(0, _mouseId, nx, ny);
+    }
+
+    void MouseMove(double nx, double ny)
+    {
+        if (_mouseId >= 0) { _last = (nx, ny); Touch(2, _mouseId, nx, ny); }
+        else if (_resumeMouse) _last = (nx, ny);   // 전환 중: 복원 위치만 갱신
+    }
+
     void EndMouse(int px, int py, bool update)
     {
+        if (_resumeMouse) { _resumeMouse = false; _surface.Capture(false); return; }   // 전환 중 뗌: 되살리지 않는다
         if (_mouseId < 0) return;
         if (update && ToNorm(px, py, true, out var nx, out var ny)) _last = (nx, ny);
         Touch(1, _mouseId, _last.X, _last.Y);

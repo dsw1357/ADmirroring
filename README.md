@@ -12,12 +12,13 @@ admirroring is an experimental, desktop-first Android mirroring client built for
 
 ## Features
 
-- **Secure local Wi-Fi:** Android 11+ wireless debugging pairing, mDNS connection service discovery, manual private IPv4 connection/reconnection and Wi-Fi-only low-latency settings. No root, USB-to-TCP conversion or exposed public debug port.
+- **Secure local Wi-Fi:** Android 11+ wireless debugging pairing, mDNS connection service discovery, manual private IPv4 connection/reconnection and an automatic Wi-Fi starting profile. No root, USB-to-TCP conversion or exposed public debug port.
 
-- **Adaptive GPU headroom:** monitor supported Android GPU load, frequency cap, thermal state and relative delay. Reduce capture resolution and FPS in stages, and gradually regain mirroring quality after sustained recovery.
-- **Game-aware control:** detect the foreground game automatically; where Android GameManager supports it, request a game FPS cap using the current mode, and safely restore owned settings on stop or app transition. Game rendering and capture FPS are separate.
-- **Direct3D 11 hardware decode:** D3D11VA/Direct3D 11 path on compatible Windows hardware, with a software fallback; bounded video/control queues and relative-delay diagnostics.
-- **Visual key mapping:** place tap targets on the mirrored image, configure a WASD movement stick and a separate configurable camera stick, show or hide the hit-test-transparent overlay.
+- **Low-latency auto-tuning (저지연 자동 조절, on by default):** one unified setting replaces the separate thermal, delay and Wi-Fi adaptive toggles of earlier versions. It combines frame-relative phone and transport telemetry with GPU and thermal state to adapt capture within a session. Link congestion is handled mainly by lowering bitrate; handset pressure (GPU/thermal) is handled mainly by lowering FPS and resolution. Quality is restored in stages after sustained recovery. GPU/thermal telemetry is optional and device-dependent.
+- **Game-aware control (USB only):** detect the foreground game automatically. Where Android GameManager supports it, the app can request a game FPS cap, but only after you grant the separate, explicit game-intervention permission, which stays independent of auto-tuning. Owned settings are restored on stop or app transition. Game rendering and capture FPS are separate.
+- **Latest-frame experiment (최신 프레임, off by default):** an optional mode that uses a SurfaceTexture path on the phone. It adds extra GPU cost on the handset and may not help on every device; leave it off unless you are testing it.
+- **Direct3D 11 hardware decode:** D3D11VA/Direct3D 11 path on compatible Windows hardware, with a software fallback; bounded video/control queues and rolling diagnostics. Optional stream recovery resumes only at a verified IDR frame together with its parameter sets.
+- **Visual key mapping:** place tap targets on the mirrored image, configure a WASD movement stick and a separate configurable camera stick, show or hide the hit-test-transparent overlay. Held mouse buttons and WASD movement are kept as logical holds across video transitions (for example a resolution or FPS change); automated playback (macros and auto-click) is still cancelled at such transitions for safety.
 - **Auto-click:** integer interval from 1 to 60,000 ms, toggle start/stop, bounded queue to avoid command buildup.
 - **Touch macros:** record clicks/drags and mapped-key touch events, edit down/up/move and per-step delays, use independent touch pointers, save named presets, optionally repeat until additional input or cancellation. A toolbar cancel button appears during execution. Recording sends no touches to the phone unless the live-record option is explicitly enabled.
 - **Other controls:** PC audio playback, screen on/off, fullscreen, topmost, Home, Back, Recent Apps; import basic QtScrcpy click and WASD-steering mappings.
@@ -34,7 +35,7 @@ admirroring is an experimental, desktop-first Android mirroring client built for
 | Connection | USB data cable or trusted local Wi-Fi/LAN with Android wireless debugging |
 | External dependencies | Automatically downloaded and SHA-256 verified on first run (internet required) |
 
-The application was physically tested on a Galaxy Z Fold7 over USB and on an authorized local Wi-Fi debugging connection (short stream test). Common portrait/landscape aspect ratios were verified using the same server size algorithm. Other physical devices, Android versions and encoder combinations need individual testing. The interface is currently primarily Korean.
+Version 0.1.2 was physically tested (before the 0.2.0 changes; 0.2.0 local test completed according to the maintainer, without quantitative physical-device results) on a Galaxy Z Fold7 over USB and on an authorized local Wi-Fi debugging connection (short stream test). Common portrait/landscape aspect ratios were verified using the same server size algorithm. Other physical devices, Android versions and encoder combinations need individual testing. The interface is currently primarily Korean.
 
 ## Download and install
 
@@ -49,7 +50,7 @@ The GitHub archive deliberately omits the separately distributed ADB and FFmpeg 
 
 Enable Wireless debugging on the phone on a trusted local network, then open Wi-Fi connection in the app. Enter the pairing-code screen address and six digits once; use the different connection address from the main wireless-debugging screen or choose a discovered service. The app remembers only the last connection endpoint, never the pairing code. If mDNS is unavailable or the port changes, enter the current connection endpoint manually. Close the USB session normally before switching transport; close the wireless session and disable wireless debugging when finished. Wi-Fi retains GPU telemetry and adaptive capture but deliberately does not write device-side GameManager settings because wireless ADB endpoint identities may change.
 
-The optional default Wi-Fi low-latency profile caps the requested capture at 1280 pixels on the long side / 60 FPS / 6 Mbps without changing USB settings. Sustained measured relative transport delay reduces capture FPS to 40/30 and resolution to 1080/720 in stages; recovery requires 30 seconds of stable readings per stage. This is not an end-to-end latency guarantee. Actual throughput and game rendering rate depend on the device and network.
+With low-latency auto-tuning enabled, the automatic Wi-Fi profile starts capture at no more than 1280 pixels on the long side / 60 FPS / 6 Mbps without changing USB settings. From that starting cap, the session adapts: congestion on the link lowers bitrate first, while handset pressure lowers FPS and resolution, and recovery is staged. This is not an end-to-end latency guarantee. Actual throughput and game rendering rate depend on the device and network.
 
 ![Wi-Fi setup](docs/images/wifi.png)
 
@@ -57,13 +58,15 @@ The optional default Wi-Fi low-latency profile caps the requested capture at 128
 
 1. Enable Developer options and USB debugging on Android, connect via USB and approve the RSA prompt.
 2. Refresh devices, select the authorized device, choose the desired resolution, FPS and bitrate, then start mirroring.
-3. For games, optionally enable GPU headroom mode under advanced settings. Open **키 편집** (key editor) to place touch bindings and camera/movement sticks.
+3. Low-latency auto-tuning is on by default and can be turned off in settings. For USB games, GameManager intervention needs its separate permission, and the optional latest-frame experiment is off by default. Open **키 편집** (key editor) to place touch bindings and camera/movement sticks.
 4. Open **터치 매크로** (touch macro) beside key editing to record or edit a sequence. Save a named preset, optionally assign a non-conflicting trigger key and enable repeat; direct manual input, Esc or the cancel button stops it.
 5. Stop the session normally to release input state and restore any game configuration the app owns.
 
 ## Limitations and responsible use
 
-- Relative delay is an internal stream-delay indicator, **not** measured end-to-end input latency. Comparative performance is not established by controlled benchmarks.
+- Frame-relative delay and the other telemetry are internal stream indicators, **not** measured end-to-end input latency. No latency guarantee is made, and comparative performance is not established by controlled benchmarks. The only physical measurements in these documents were made on v0.1.2 and predate the 0.2.0 changes; no quantitative physical-device measurements for 0.2.0 are documented.
+- The application, `flow.dll` and the bundled modified server must come from the same 0.2.0 build; mixing versions is unsupported. The video stream uses NAR3 framing only.
+- The latest-frame experiment adds SurfaceTexture GPU cost on the phone and is off by default.
 - Qualcomm KGSL telemetry is optional and device-dependent; missing data is shown as unknown. GameManager interventions require supported games/platforms. A 40 FPS request is not a guarantee of 40 FPS; a game backbuffer change may need a restart.
 - Capture resizing preserves image proportions with encoder alignment, not the game's actual internal render resolution. Key locations may need adjustment between orientations or different game layouts.
 - 1 ms configuration granularity does not guarantee a physical 1 ms click rate. Operating-system scheduling, USB/Wi-Fi transport, touch processing and game frame sampling impose limits.
@@ -73,7 +76,7 @@ The optional default Wi-Fi low-latency profile caps the requested capture at 128
 
 ## Build, tests and contribution
 
-[BUILD.md](BUILD.md) documents Windows and Android toolchain layout and the offline checks. No account-specific files, phone serials, personal settings or user presets are included. See [CHANGELOG.md](CHANGELOG.md) for the initial release. Please report reproducible issues with app version, Android model/OS, capture resolution/FPS and whether adaptive control is enabled; remove serial numbers, personal information and private logs.
+[BUILD.md](BUILD.md) documents Windows and Android toolchain layout and the offline checks. No account-specific files, phone serials, personal settings or user presets are included. See [CHANGELOG.md](CHANGELOG.md) for release history (0.2.0 experimental preview). Please report reproducible issues with app version, Android model/OS, capture resolution/FPS and whether low-latency auto-tuning is enabled; remove serial numbers, personal information and private logs.
 
 ## License and acknowledgments
 

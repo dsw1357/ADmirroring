@@ -47,6 +47,7 @@ public class ScreenCapture extends SurfaceCapture {
 
     private AffineMatrix transform;
     private OpenGLRunner glRunner;
+    private final boolean latestFrame;
 
     public ScreenCapture(VirtualDisplayListener vdListener, Options options) {
         this.vdListener = vdListener;
@@ -59,6 +60,7 @@ public class ScreenCapture extends SurfaceCapture {
         assert captureOrientationLock != null;
         assert captureOrientation != null;
         this.angle = options.getAngle();
+        this.latestFrame = options.getLatestFrame();
     }
 
     @Override
@@ -118,12 +120,29 @@ public class ScreenCapture extends SurfaceCapture {
             // If there is a filter, it must receive the full display content
             inputSize = displayInfo.getSize();
             assert glRunner == null;
-            OpenGLFilter glFilter = new AffineOpenGLFilter(transform);
-            glRunner = new OpenGLRunner(glFilter);
-            surface = glRunner.start(inputSize, videoSize, surface);
+            Surface glSurface = null;
+            if (latestFrame) {
+                glSurface = startLatestFrameRunner(transform, inputSize, surface);
+            }
+            if (glSurface == null) {
+                OpenGLFilter glFilter = new AffineOpenGLFilter(transform);
+                glRunner = new OpenGLRunner(glFilter);
+                glSurface = glRunner.start(inputSize, videoSize, surface);
+            }
+            surface = glSurface;
         } else {
             // If there is no filter, the display must be rendered at target video size directly
             inputSize = videoSize;
+            if (latestFrame) {
+                // Experimental: go through a SurfaceTexture with an identity filter (the SurfaceTexture transform matrix handles the buffer
+                // orientation) at the target video size, so the full-size display is never used as input. The position mapping is unchanged
+                // (identity). On failure, keep the original surface: this is exactly the normal route.
+                assert glRunner == null;
+                Surface glSurface = startLatestFrameRunner(AffineMatrix.IDENTITY, inputSize, surface);
+                if (glSurface != null) {
+                    surface = glSurface;
+                }
+            }
         }
 
         try {
@@ -159,6 +178,32 @@ public class ScreenCapture extends SurfaceCapture {
                 virtualDisplayId = virtualDisplay.getDisplay().getDisplayId();
             }
             vdListener.onNewVirtualDisplay(virtualDisplayId, positionMapper);
+        }
+    }
+
+    /**
+     * Try to start the experimental latest-frame OpenGL runner.
+     *
+     * @return the input surface for the capture, or {@code null} if the experimental route is unavailable ({@link #glRunner} is then {@code null})
+     */
+    private Surface startLatestFrameRunner(AffineMatrix filterTransform, Size inputSize, Surface outputSurface) {
+        OpenGLRunner runner = new OpenGLRunner(new AffineOpenGLFilter(filterTransform), null, true);
+        try {
+            Surface inputSurface = runner.start(inputSize, videoSize, outputSurface);
+            if (inputSurface == null) {
+                throw new IOException("No input surface");
+            }
+            glRunner = runner;
+            Ln.d("Capture: using experimental latest frame route");
+            return inputSurface;
+        } catch (Throwable t) {
+            Ln.w("Experimental latest frame route unavailable, falling back to the normal route", t);
+            try {
+                runner.stopAndRelease();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            return null;
         }
     }
 
