@@ -7,13 +7,13 @@ $root=$PSScriptRoot
 if(!(Test-Path -LiteralPath (Join-Path $root 'admirroring.exe') -PathType Leaf) -or !(Test-Path -LiteralPath (Join-Path $root 'runtime\scrcpy-server') -PathType Leaf)){throw 'Run this script in the extracted admirroring release directory.'}
 $source=(Resolve-Path -LiteralPath $PlatformTools).Path
 $hashes=@{
- 'avcodec-63.dll'='83A42C779BE80A469D85E2EE10DBC8B5FB81DEB30EB98DCFF298B4CC998FDADB'
- 'avutil-61.dll'='74A622D7CC01791B902F53FA6CCCF416A3D4F021B6BF3411A2EDBF54B8B4E1DA'
- 'swresample-7.dll'='4C3249B4C81D6747CAD24E17C2EE4678CF298B27EFE69793D86C20683D0FD182'
- 'swscale-10.dll'='F2038B27D427A3CF4568CC3DF76D6D6994FD8613B79084E63A80578F14714A6A'
+ 'avcodec-63.dll'='B2BCB70AAA370D4524C7EA72F408F56E391052963F7922C4F6F7700C8479D72A'
+ 'avutil-61.dll'='9AF5C1C1CA0D9D34787E4F7CC8621EE69B1BEB6299F0BFD7B13DD304C2CFB7BC'
+ 'swresample-7.dll'='B2A7A377C3FD29A3D861B3FBC62E5830AD7EE362F9164A61731F901BADF5E71A'
+ 'swscale-10.dll'='930C9C1AC989915338DE3345C065AC7A55778F60285FD635E29AC3316572CD2F'
 }
-$archiveHash='5249041BC48CDA53338B3B3E815F57E391597ECB215A4E87B35A4512B2BB5E3B'
-$uri='https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-19-13-21/ffmpeg-N-130314-g0fdbea2f63-win64-lgpl-shared.zip'
+$archiveHash='6D316108CAD180910F33CD6439A7EB7BAF00E15B296DC663A7BB1D96D990AFC6'
+$uri='https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-win-x64-lgpl-shared.zip'
 $required=@('adb.exe','AdbWinApi.dll','AdbWinUsbApi.dll')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('admirroring-deps-'+[guid]::NewGuid())
@@ -40,13 +40,16 @@ try {
    Read-SelectedZip $source $adb {param($e) ($e.FullName -match '(^|/)platform-tools/[^/]+$') -and ($e.Name -eq 'adb.exe' -or $e.Name -like '*.dll')}
  }
  foreach($name in $required){if(!(Test-Path -LiteralPath (Join-Path $adb $name) -PathType Leaf)){throw "Platform-Tools missing $name. Use the official Windows ZIP or extracted directory."}}
- if(!$FfmpegZip){$FfmpegZip=Join-Path $temp 'ffmpeg.zip'; Write-Host 'Downloading pinned LGPL FFmpeg archive'; Invoke-WebRequest -Uri $uri -OutFile $FfmpegZip}
+ $needFfmpeg = [bool]$FfmpegZip -or (@($hashes.Keys | Where-Object {!(Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf)}).Count -gt 0)
+ if($needFfmpeg){
+ if(!$FfmpegZip){$FfmpegZip=Join-Path $temp 'ffmpeg.zip'; Write-Host 'Recovering pinned LGPL FFmpeg archive from the same release'; Invoke-WebRequest -Uri $uri -OutFile $FfmpegZip}
  else {$FfmpegZip=(Resolve-Path -LiteralPath $FfmpegZip).Path}
  if((Get-FileHash -LiteralPath $FfmpegZip -Algorithm SHA256).Hash -ne $archiveHash){throw 'FFmpeg archive SHA-256 mismatch.'}
  Read-SelectedZip $FfmpegZip $ff {param($e) ($e.FullName -match '(^|/)bin/[^/]+$') -and $hashes.ContainsKey($e.Name)}
  foreach($name in $hashes.Keys){
    $file=Join-Path $ff $name
    if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hashes[$name]){throw "FFmpeg DLL verification failed: $name"}
+ }
  }
  foreach($f in (Get-ChildItem -LiteralPath $adb -File)){Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $root 'runtime') -Force}
  foreach($f in (Get-ChildItem -LiteralPath $ff -File)){Copy-Item -LiteralPath $f.FullName -Destination $root -Force}

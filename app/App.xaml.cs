@@ -40,6 +40,18 @@ public partial class App : Application {
             return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(new byte[8188601])});
         }
     }
+    sealed class FixtureFfmpegDownload(string archive, bool corrupt = false) : System.Net.Http.HttpMessageHandler {
+        internal int Requests;
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,CancellationToken ct) {
+            if(request.RequestUri?.AbsoluteUri!="https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-win-x64-lgpl-shared.zip")
+                throw new InvalidOperationException("unexpected dependency endpoint");
+            Requests++;
+            var result=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            if(corrupt) result.Content=new System.Net.Http.ByteArrayContent(new byte[checked((int)new FileInfo(archive).Length)]);
+            else result.Content=new System.Net.Http.StreamContent(File.OpenRead(archive));
+            return Task.FromResult(result);
+        }
+    }
     static async Task Test(string[] args){
         if(args[0]=="--layout"){
             var w=new MainWindow{Left=-20000,Top=-20000,WindowStartupLocation=WindowStartupLocation.Manual,ShowActivated=false,ShowInTaskbar=false};
@@ -81,6 +93,24 @@ public partial class App : Application {
         }
         if(args.Length>=2&&args[1]=="--config"){
             var cfg=new Settings(); Console.WriteLine(Host.ImportQt(args[2],cfg));Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(cfg));return;
+        }
+        if(args.Length==4 && args[1]=="--deps-recovery"){
+            string root=Path.GetFullPath(args[2]), archive=Path.GetFullPath(args[3]);
+            if(!File.Exists(Path.Combine(root,".dependency-test"))||Dependencies.Needs(root,Dependencies.AdbFiles)||!Dependencies.Needs(root,Dependencies.FfmpegFiles))
+                throw new Exception("isolated recovery fixture with ADB and missing FFmpeg required");
+            using var badHandler=new FixtureFfmpegDownload(archive,true);
+            using var badTransport=new System.Net.Http.HttpClient(badHandler);
+            bool rejected=false;
+            try{await Dependencies.InstallAsync(root,null,CancellationToken.None,badTransport);}catch(IOException ex){rejected=ex.Message.Contains("SHA-256");}
+            if(!rejected||badHandler.Requests!=1||!Dependencies.Needs(root,Dependencies.FfmpegFiles))
+                throw new Exception("bad FFmpeg archive must be rejected");
+            using var handler=new FixtureFfmpegDownload(archive);
+            using var transport=new System.Net.Http.HttpClient(handler);
+            await Dependencies.InstallAsync(root,null,CancellationToken.None,transport);
+            await Dependencies.InstallAsync(root,null,CancellationToken.None,transport);
+            if(handler.Requests!=1||Dependencies.Needs(root,Dependencies.FfmpegFiles))
+                throw new Exception("recovery must install and subsequent run must not download");
+            Console.WriteLine("PASS FFmpeg recovery URL, archive integrity rejection, exact DLL installation and zero network on retry");return;
         }
         if(args.Length>=3 && args[1]=="--deps"){
             string root=Path.GetFullPath(args[2]);

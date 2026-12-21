@@ -27,13 +27,13 @@ internal static class Dependencies
             "AC658211AC7991CE581F4F2EFFF86358ABDCA8EB1BC0F38D7686CBF4215F7C1F"});
     private static readonly Package Ffmpeg = new(
         "FFmpeg LGPL",
-        "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-19-13-21/ffmpeg-N-130314-g0fdbea2f63-win64-lgpl-shared.zip", 83201612,
-        "5249041BC48CDA53338B3B3E815F57E391597ECB215A4E87B35A4512B2BB5E3B",
-        "ffmpeg-N-130314-g0fdbea2f63-win64-lgpl-shared/bin/", FfmpegFiles, new[]{
-            "83A42C779BE80A469D85E2EE10DBC8B5FB81DEB30EB98DCFF298B4CC998FDADB",
-            "74A622D7CC01791B902F53FA6CCCF416A3D4F021B6BF3411A2EDBF54B8B4E1DA",
-            "4C3249B4C81D6747CAD24E17C2EE4678CF298B27EFE69793D86C20683D0FD182",
-            "F2038B27D427A3CF4568CC3DF76D6D6994FD8613B79084E63A80578F14714A6A"});
+        "https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-win-x64-lgpl-shared.zip", 1853029,
+        "6D316108CAD180910F33CD6439A7EB7BAF00E15B296DC663A7BB1D96D990AFC6",
+        "ffmpeg-v0.2.1-win-x64-lgpl-shared/bin/", FfmpegFiles, new[]{
+            "B2BCB70AAA370D4524C7EA72F408F56E391052963F7922C4F6F7700C8479D72A",
+            "9AF5C1C1CA0D9D34787E4F7CC8621EE69B1BEB6299F0BFD7B13DD304C2CFB7BC",
+            "B2A7A377C3FD29A3D861B3FBC62E5830AD7EE362F9164A61731F901BADF5E71A",
+            "930C9C1AC989915338DE3345C065AC7A55778F60285FD635E29AC3316572CD2F"});
     internal static bool Needs(string root, string[] files) => files.Any(f => !File.Exists(Path.Combine(root,f)));
     internal static async Task InstallAsync(string root, IProgress<string>? progress, CancellationToken ct, HttpClient? transport = null)
     {

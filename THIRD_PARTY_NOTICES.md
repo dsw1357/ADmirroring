@@ -13,14 +13,14 @@ Corresponding modified server source is vendored in `server/` and its build reci
 - device/Streamer.java: stream metadata/timing adaptations.
 - video/ScreenCapture.java, SurfaceCapture.java, SurfaceEncoder.java: size/FPS changes, encoder restart and low-latency tuning.
 
-## FFmpeg (separately installed, NOT redistributed in the release)
+## FFmpeg (bundled shared libraries, LGPL-3.0-or-later)
 
-FFmpeg contributors; LGPL-3.0-or-later for the exact shared build (`--enable-version3 --enable-shared --disable-static`, no `--enable-gpl` or `--enable-nonfree` in the recorded build configuration). The four original DLLs are dynamically linked, not modified by admirroring. The public archive contains no FFmpeg DLLs; first-run setup obtains them directly from the distributor and can replace compatible libraries. The bridge source is included in `video/video.cpp`.
+This software dynamically uses FFmpeg, Copyright FFmpeg contributors. The four DLLs (avcodec, avutil, swresample, swscale) are compiled from unmodified upstream FFmpeg using LGPL shared-library options, no GPL/nonfree components and no optional external codec libraries. The app's C++ bridge source is included in video/video.cpp. Compatible replacement DLLs and reverse engineering for debugging modifications to those libraries are permitted under the LGPL; the admirroring Apache license does not override those rights.
 
-Exact upstream FFmpeg code: [commit 0fdbea2f63](https://github.com/FFmpeg/FFmpeg/tree/0fdbea2f63).
-Exact build: FFmpeg-Builds autobuild-2026-12-19-13-21, Windows x64 LGPL shared, N-130314-g0fdbea2f63.
-Build recipe: [FFmpeg-Builds commit 0b392d4](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/0b392d4); [release package](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-19-13-21).
-See `licenses/FFmpeg-LGPL.txt`, `licenses/Rust/GPL-3.0-or-later.txt` for incorporated GPLv3 text, and https://ffmpeg.org/legal.html. Other FFmpeg library/component notices are the upstream distributor's responsibility and accompany its own downloaded package. No claim is made that the Apache license supersedes any of those terms.
+- Exact upstream revision: [0fdbea2f6333392a917d3e8b54635cfdc1174a00](https://github.com/FFmpeg/FFmpeg/tree/0fdbea2f6333392a917d3e8b54635cfdc1174a00).
+- Complete corresponding source, with build instructions: [ffmpeg-v0.2.1-corresponding-source.tar.gz](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-corresponding-source.tar.gz), available from the same release as the binaries.
+- Build controls: build-ffmpeg.sh; GNU make, NASM and LLVM-MinGW UCRT 20261215. Normal ZIP installation includes the DLLs; the optional recovery ZIP is kept on this release, not an expiring daily build.
+- See licenses/FFmpeg-LGPL.txt and licenses/FFmpeg-GPLv3.txt for applicable texts, and https://ffmpeg.org/legal.html.
 
 ## Android SDK Platform-Tools (separately installed, NOT redistributed)
 

@@ -4,31 +4,27 @@
 
 Extract the entire Windows x64 ZIP to a writable local folder and run admirroring.exe. The application is unsigned and portable. The .NET 10 Desktop Runtime is included; no separate .NET installation is needed.
 
-If Android Platform-Tools are not present, read the linked Android SDK terms and select the in-app consent button to begin automatic setup. The client downloads pinned official Platform-Tools 37.0.3 and the LGPL FFmpeg package (about 91 MB in total) over HTTPS, verifies SHA-256 for both archives and each installed file, then installs them locally in the app folder. ADB and FFmpeg are not redistributed in the GitHub archive. No additional setup commands or administrator permissions are necessary. A writable folder and internet access on first run are required. Refresh retries a failed download; subsequent runs reuse existing complete dependency groups. If downloaded from a network with no internet access, prepare the dependencies on an internet-connected PC or use the manual method below.
+The Windows ZIP contains the four LGPL FFmpeg shared DLLs. No external daily-build download is required. It intentionally excludes Android Platform-Tools: if ADB is missing, read and accept the linked Android SDK terms in the app. The app downloads pinned official Platform-Tools 37.0.3 (about 8.2 MB) over HTTPS, verifies SHA-256 of the archive and each required file, and installs them locally. No administrator privileges or extra commands are needed. Later launches reuse complete dependency groups. If an FFmpeg DLL is missing, Refresh can recover the exact pinned DLL set from the non-expiring v0.2.1 release asset (archive and per-file SHA-256 checked); re-extracting the original Windows ZIP also restores them offline.
 
 ## Optional manual / offline dependency installation
 
-1. Download the Windows ZIP from [Android's official SDK Platform-Tools page](https://developer.android.com/tools/releases/platform-tools) after reviewing its terms; or use an official Platform-Tools folder you already installed.
-2. Open PowerShell in the extracted app directory. Review the included `Install-Dependencies.ps1` before running. Specify the path of your downloaded ZIP or folder:
+1. Download the Windows ZIP from [Android's official SDK Platform-Tools page](https://developer.android.com/tools/releases/platform-tools) after reviewing its terms; or use an installed official Platform-Tools folder.
+2. Open PowerShell in the extracted app directory. Review the included Install-Dependencies.ps1, then run:
 
    ```powershell
    .\Install-Dependencies.ps1 -PlatformTools "C:\Downloads\platform-tools-latest-windows.zip"
    ```
 
-   If Windows blocks the downloaded script, review its contents and unblock that individual file using its Properties dialog (or copy the libraries manually below). Do not change system-wide execution policy.
-
-   The script downloads the exact upstream **LGPL shared** FFmpeg archive and verifies both its SHA-256 and the four individual DLL hashes before copying. You can download the archive yourself and provide `-FfmpegZip`:
+   The script keeps a complete existing FFmpeg DLL group when no explicit FFmpeg ZIP is supplied. For recovery/offline setup, download the [exact FFmpeg recovery ZIP](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-win-x64-lgpl-shared.zip) and specify it:
 
    ```powershell
-   .\Install-Dependencies.ps1 -PlatformTools "C:\Downloads\platform-tools" -FfmpegZip "C:\Downloads\ffmpeg-N-130314-g0fdbea2f63-win64-lgpl-shared.zip"
+   .\Install-Dependencies.ps1 -PlatformTools "C:\Downloads\platform-tools" -FfmpegZip "C:\Downloads\ffmpeg-v0.2.1-win-x64-lgpl-shared.zip"
    ```
 
-   Pinned release: [FFmpeg-Builds autobuild 2026-12-19-13-21](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-19-13-21).
-   [Exact Windows x64 LGPL shared archive](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-19-13-21/ffmpeg-N-130314-g0fdbea2f63-win64-lgpl-shared.zip), SHA-256:
-   `5249041bc48cda53338b3b3e815f57e391597ecb215a4e87b35a4512b2bb5e3b`.
+   Archive SHA-256: 6D316108CAD180910F33CD6439A7EB7BAF00E15B296DC663A7BB1D96D990AFC6. The script verifies each DLL before installing. If Windows blocks the script, review and unblock that individual file in Properties rather than weakening global execution policy.
 
-3. Confirm the app folder has these four FFmpeg DLLs beside `admirroring.exe`: `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll`, `swscale-10.dll`. If installing manually, copy them from the verified FFmpeg archive's `bin/` directory (do not use GPL or static versions). Copy `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll` and other DLL dependencies from your official Platform-Tools folder to `runtime/`. Keep the included **modified** `runtime/scrcpy-server`; an upstream stock server is not a drop-in replacement. The app, `flow.dll` and `scrcpy-server` must all come from the same 0.2.0 release; do not mix files from other versions (for example 0.1.x). You may replace the FFmpeg shared libraries with compatible versions under their applicable license.
-4. Start the app and press Refresh. If a required file is missing, the app reports that dependencies need to be installed.
+3. Required FFmpeg DLLs beside admirroring.exe: avcodec-63.dll, avutil-61.dll, swresample-7.dll, swscale-10.dll. The app uses dynamically linked LGPL libraries; [complete corresponding FFmpeg source](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-corresponding-source.tar.gz) is available with the build recipe. Compatible replacement libraries are permitted.
+4. Place official adb.exe, AdbWinApi.dll and AdbWinUsbApi.dll under runtime/. Keep the app, flow.dll, video.dll and modified scrcpy-server from the same release. Start the app and press Refresh if needed.
 
 ## Connect and use
 
@@ -41,7 +37,7 @@ If Android Platform-Tools are not present, read the linked Android SDK terms and
 
 ## 한국어 요약
 
-공식 Platform-Tools ZIP을 다운로드하고 설치 스크립트에 경로를 전달하면, 지정 FFmpeg DLL과 함께 사용에 필요한 파일이 준비됩니다. 기존 앱 파일이나 PC 전역 설정은 변경하지 않으며, 필수 구성 요소가 외부 라이선스에 따라 별도 설치되는 구조입니다. 미러링 장치가 연결되어 있지 않아도 앱 설정 화면을 열 수 있습니다.
+FFmpeg 공유 DLL은 릴리스 ZIP에 포함됩니다. 최초 실행 시 Android SDK 약관 동의 후 공식 Platform-Tools만 자동 설치하며, 이후 설치된 구성요소를 재사용합니다. 수동 설치가 필요한 경우 공식 Platform-Tools ZIP 경로를 설치 스크립트에 전달하세요. PC 전역 설정은 변경하지 않습니다. 미러링 장치가 연결되어 있지 않아도 앱 설정 화면을 열 수 있습니다.
 
 ## Wireless debugging (Android 11+)
 

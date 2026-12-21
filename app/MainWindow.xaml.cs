@@ -345,7 +345,7 @@ public partial class MainWindow : Window
     // ---------- 기기 ----------
 
     private void About_Click(object sender,RoutedEventArgs e) =>
-        MessageBox.Show(this,"admirroring 0.2.0\nApache-2.0 · Windows USB / Wi-Fi Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg and Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(this,"admirroring 0.2.1\nApache-2.0 · Windows USB / Wi-Fi Android mirroring\n이 앱은 Genymobile scrcpy 3.3.3의 수정된 서버를 사용합니다.\nThis software dynamically uses FFmpeg libraries from the FFmpeg project under LGPL-3.0-or-later (configured with --enable-version3). FFmpeg shared libraries are bundled; corresponding source is available from the v0.2.1 release. Android Platform-Tools are downloaded and verified on first use. See LICENSE, THIRD_PARTY_NOTICES.md and licenses/.", "About admirroring", MessageBoxButton.OK, MessageBoxImage.Information);
 
     private async Task RefreshDevicesAsync(string? preferredSerial = null)
     {
@@ -408,7 +408,7 @@ public partial class MainWindow : Window
     {
         var dlg=new Window{Title="최초 실행: Android 구성요소",Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner,SizeToContent=SizeToContent.Height,Width=520,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,Background=new SolidColorBrush(Color.FromRgb(25,29,38)),Foreground=Brushes.White};
         var panel=new StackPanel{Margin=new Thickness(24)};
-        var instructions=new TextBlock{Text="첫 실행에 필요한 ADB와 FFmpeg를 공식 배포처에서 내려받아 SHA-256을 검증하고 앱 폴더에 설치합니다. Android SDK 라이선스 약관을 읽고 동의해야 ADB 다운로드를 시작할 수 있습니다. 별도 관리자 권한이나 PowerShell 설정은 필요하지 않습니다.",TextWrapping=TextWrapping.Wrap,FontSize=14,Margin=new Thickness(0,0,0,12)};
+        var instructions=new TextBlock{Text="첫 실행에 필요한 ADB를 공식 Google 배포처에서 내려받아 SHA-256을 검증하고 앱 폴더에 설치합니다. FFmpeg 공유 라이브러리는 배포 ZIP에 포함됩니다. Android SDK 라이선스 약관을 읽고 동의해야 ADB 다운로드를 시작할 수 있습니다. 별도 관리자 권한이나 PowerShell 설정은 필요하지 않습니다.",TextWrapping=TextWrapping.Wrap,FontSize=14,Margin=new Thickness(0,0,0,12)};
         var link=new TextBlock{Margin=new Thickness(0,0,0,16)};
         var h=new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Android SDK 다운로드 및 라이선스 약관 보기")){NavigateUri=new Uri(Dependencies.AndroidTerms),Foreground=Brushes.LightSkyBlue};
         h.RequestNavigate+=(_,e)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri){UseShellExecute=true});}catch{MessageBox.Show(dlg,Dependencies.AndroidTerms);}};

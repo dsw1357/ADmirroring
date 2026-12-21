@@ -30,7 +30,7 @@ admirroring은 모바일 게임과 지연에 민감한 작업을 위한 실험�
 - .NET 10 Desktop Runtime 내장 (별도 설치 불필요)
 - Android 10 이상을 기본 대상으로 하며 USB 디버깅과 H.264 인코더 필요
 - USB 데이터 케이블 또는 신뢰하는 동일 Wi-Fi/LAN, 디버깅 허용
-- Android SDK Platform-Tools 및 지정 FFmpeg LGPL 공유 빌드 별도 설치
+- Android SDK Platform-Tools 최초 자동 설치, FFmpeg LGPL 공유 DLL 포함
 
 실기기 검증은 v0.1.2에서 갤럭시 Z Fold7으로 수행했으며 0.2.0 변경 이전의 결과입니다. 0.2.0은 개발자가 로컬 테스트 완료를 확인했으며, 정량 실기기 성능 수치는 아직 문서화되지 않았습니다. 일반 화면 비율의 해상도 계산 검증은 통과했으나 모든 기기·인코더에 대한 호환성 보증은 아닙니다.
 
@@ -38,10 +38,10 @@ admirroring은 모바일 게임과 지연에 민감한 작업을 위한 실험�
 
 1. [Releases](../../releases)에서 Windows x64 ZIP을 내려받고 전체 압축을 쓰기 가능한 폴더에 풉니다.
 2. **admirroring.exe**를 실행합니다. .NET 10 런타임이 포함되어 있습니다.
-3. 최초 실행에 ADB가 없으면 앱의 Android SDK 약관 안내를 확인하고 동의합니다. 앱이 공식 배포처에서 ADB 및 LGPL FFmpeg를 다운로드하고 SHA-256 검증 후 자동 설치합니다. PowerShell, 별도의 런타임 설치 및 DLL 복사는 필요 없습니다.
+3. 최초 실행에 ADB가 없으면 앱의 Android SDK 약관 안내를 확인하고 동의합니다. 앱은 공식 Google 배포처에서 ADB를 내려받아 SHA-256 검증 후 자동 설치합니다. LGPL FFmpeg 공유 DLL 4개는 ZIP에 포함되어 별도 다운로드가 필요하지 않습니다. PowerShell, 별도 런타임 설치 및 DLL 복사는 필요 없습니다.
 4. USB 디버깅을 허용한 기기를 연결하고 미러링 시작을 누릅니다. 다음 실행부터 설치된 구성요소를 재사용합니다.
 
-최초 실행 시 약 91MB의 추가 다운로드를 위해 인터넷 연결이 필요합니다. 다운로드 실패 시 새로 고침으로 재시도합니다. 일부 PC에는 제조사 USB 드라이버가 필요할 수 있습니다. 자세한 내용은 [INSTALL.md](INSTALL.md)를 참조하세요.
+최초 실행에는 약 8.2MB의 Android Platform-Tools 다운로드를 위한 인터넷 연결이 필요합니다. 이후 설치는 재사용됩니다. 일부 PC에서는 제조사 USB 드라이버가 필요할 수 있습니다. 자세한 내용은 [INSTALL.md](INSTALL.md)를 참고하세요.
 
 ## Wi-Fi 연결 (Android 11 이상)
 
@@ -54,7 +54,7 @@ admirroring은 모바일 게임과 지연에 민감한 작업을 위한 실험�
 ## 주의사항
 
 - 프레임 기준 지연과 기타 텔레메트리는 내부 스트림 지표이며 전체 입력-화면 지연이 아닙니다. 지연 시간은 보장하지 않으며, 경쟁 앱 대비 성능이 검증되었다는 의미도 아닙니다. 문서의 실측값은 모두 0.2.0 이전인 v0.1.2 기준입니다.
-- 앱, `flow.dll`, 서버는 같은 0.2.0 빌드의 짝이어야 하며 버전을 섞어 쓰는 것은 지원하지 않습니다. 영상 스트림은 NAR3 형식만 사용합니다.
+- 앱, `flow.dll`, 서버는 같은 릴리스 빌드의 짝이어야 하며 버전을 섞어 쓰는 것은 지원하지 않습니다. 영상 스트림은 NAR3 형식만 사용합니다.
 - '최신 프레임' 실험 기능은 휴대폰에 SurfaceTexture GPU 비용을 추가하며 기본값은 꺼짐입니다.
 - GPU 센서·게임 모드 지원 여부는 기기마다 다릅니다. FPS 요청과 실제 게임 FPS는 다를 수 있으며 게임 해상도 배율은 게임 재시작이 필요한 경우가 있습니다.
 - 1ms 단위 설정이 실제 클릭/터치 1ms를 보장하는 것은 아닙니다. 앱 및 게임 이용 정책을 준수하세요.
@@ -63,6 +63,6 @@ admirroring은 모바일 게임과 지연에 민감한 작업을 위한 실험�
 
 ## 자유 배포 및 기여
 
-원본 admirroring 소스는 [Apache License 2.0](LICENSE)을 적용합니다. 해당 라이선스 조건에 따라 자유로운 이용, 수정, 상업적 이용과 재배포를 허용합니다. 수정된 scrcpy 서버는 동일한 Apache-2.0 고지를 유지합니다. FFmpeg 및 Android SDK Platform-Tools는 업스트림에서 별도로 설치하며 해당 라이선스가 적용됩니다. [제3자 고지](THIRD_PARTY_NOTICES.md)와 [빌드 안내](BUILD.md)를 참고하세요.
+원본 admirroring 소스는 [Apache License 2.0](LICENSE)을 적용합니다. 해당 라이선스 조건에 따라 자유로운 이용, 수정, 상업적 이용과 재배포를 허용합니다. 수정된 scrcpy 서버는 동일한 Apache-2.0 고지를 유지합니다. FFmpeg는 LGPL-3.0-or-later 공유 라이브러리로 포함되며 [대응 소스](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-corresponding-source.tar.gz)를 제공합니다. Android SDK Platform-Tools는 별도 설치되며 해당 약관이 적용됩니다. [제3자 고지](THIRD_PARTY_NOTICES.md)와 [빌드 안내](BUILD.md)를 참고하세요.
 
 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy/tree/v3.3.3), [QtScrcpy](https://github.com/barry-ran/QtScrcpy), [FFmpeg](https://ffmpeg.org/)에 감사드립니다. admirroring은 이들 프로젝트의 공식 제품이 아닙니다.

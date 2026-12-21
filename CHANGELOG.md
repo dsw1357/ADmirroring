@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 — Installation reliability (2026-12-21, preview)
+
+- Bundle a minimal LGPL shared FFmpeg build from the same pinned upstream source revision. No daily-build FFmpeg download is required for normal installation; the release supplies corresponding source, build recipe and a hash-verified recovery archive.
+- Keep Google's official Android Platform-Tools download and SDK terms consent. No changes to mirroring policy, protocol, key mappings or user profiles.
+
 ## 0.2.0 — Unified low-latency auto-tuning (2026-12-21, experimental preview)
 
 Offline regression verified; maintainer reported completing a local test. No quantitative 0.2.0 physical-device benchmark was supplied, and no latency guarantee is made; v0.1.2 measurements predate these changes.

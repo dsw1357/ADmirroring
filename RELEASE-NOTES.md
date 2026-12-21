@@ -1,3 +1,7 @@
+# admirroring v0.2.1 — installation reliability (preview)
+
+The Windows ZIP now includes LGPL FFmpeg DLLs built from the pinned upstream revision. No expiring nightly FFmpeg download for a normal installation. Android Platform-Tools still downloads from Google after SDK terms consent. The matching [FFmpeg source](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-corresponding-source.tar.gz), build recipe and recovery ZIP are provided. Mirroring and controls are unchanged; see VERIFICATION.md for the patch regression. The 0.2.0 release notes follow.
+
 # admirroring v0.2.0 — unified low-latency auto-tuning (experimental preview)
 
 Offline integration checks passed (see VERIFICATION.md). Maintainer reported completing a local test on 2026-12-21 and approved publication; no quantitative physical-device benchmark was supplied. No latency guarantee is made.

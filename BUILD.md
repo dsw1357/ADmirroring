@@ -7,7 +7,7 @@ A PowerShell build script compiles the Rust engine DLL, C++ video bridge, and .N
 - PowerShell 7, [.NET 10 SDK x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) (tested 10.0.405).
 - Rust GNU host x86_64-pc-windows-gnu (tested 1.100.1) and its rustup/cargo environment; native code uses rustc with a self-contained linker path.
 - [LLVM-MinGW UCRT x64 20261215](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215).
-- [Pinned FFmpeg 0fdbea2f63, Windows x64 LGPL shared](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-19-13-21), including headers/libraries and DLLs.
+- FFmpeg 0fdbea2f6333392a917d3e8b54635cfdc1174a00, Windows x64 LGPL shared. Build from the [corresponding source archive](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-corresponding-source.tar.gz) using `build-ffmpeg.sh` and GNU make, NASM and LLVM-MinGW on a compatible shell. Place the installed headers/import libraries/DLLs in the FFmpeg toolchain directory.
 - Android SDK Platform 35 (android.jar and framework.aidl), Android Build Tools containing aidl.exe, d8.jar and core-lambda-stubs.jar; JDK 17. Install from official distributions.
 - Android SDK Platform-Tools obtained by the developer separately from Android Developers.
 
@@ -16,7 +16,7 @@ The existing scripts expect a manually assembled layout (folder names are script
 ```text
 toolchain/
   llvm-mingw-20261215-.../
-  ffmpeg-N-130314-...-lgpl-shared/
+  ffmpeg-admirroring-v0.2.1-lgpl-shared/
   cargo/bin/        (optional, if using a local rustup)
   rustup/           (optional)
 android/
@@ -35,12 +35,12 @@ runtime/
 
 ```powershell
 .\build-server.ps1 -Android C:\dev\android -Out C:\dev\runtime
-.\build.ps1 -Toolchain C:\dev\toolchain -Runtime C:\dev\runtime -Out C:\dev\admirroring-run
+.\build.ps1 -Toolchain C:\dev\toolchain -Ffmpeg C:\dev\toolchain\ffmpeg-admirroring-v0.2.1-lgpl-shared -Runtime C:\dev\runtime -Out C:\dev\admirroring-run
 ```
 
-Version pairing (0.2.0): build the app, native `flow.dll` and `scrcpy-server` from the same source revision and ship them together. They are matched as a set: video uses NAR3 framing only, control type 20 is an atomic configuration request with acknowledgement (the acknowledged value is the configured limit, not a measured FPS), and type 21 is sync. Mixed-version files are unsupported. Rebuild the server with `build-server.ps1` whenever the server sources change.
+Version pairing: build the app, native `flow.dll` and `scrcpy-server` from the same source revision and ship them together. They are matched as a set: video uses NAR3 framing only, control type 20 is an atomic configuration request with acknowledgement (the acknowledged value is the configured limit, not a measured FPS), and type 21 is sync. Mixed-version files are unsupported. Rebuild the server with `build-server.ps1` whenever the server sources change.
 
-Use -SelfContained with build.ps1 to publish the Windows x64 app with the .NET runtime, and include licenses/Dotnet. Do not publish ADB or FFmpeg binaries from the private build folder. For the public distribution, include the built app, native bridge, matching modified server, notices, and dependency installer; omit ADB and FFmpeg binaries, compiler tools, debug artifacts, and personal data.
+Use -SelfContained with build.ps1 to publish the Windows x64 app with the .NET runtime, and include licenses/Dotnet. For public distributions, include the app, native bridge, matching modified server, notices, dependency installer, and the four LGPL FFmpeg DLLs from the documented minimal build. Publish their exact corresponding source archive, recovery ZIP and checksums on the same release. Omit ADB binaries, compiler tools, debug artifacts, and personal data.
 
 ## Tests
 

@@ -33,7 +33,7 @@ admirroring is an experimental, desktop-first Android mirroring client built for
 | Runtime | .NET 10 Desktop Runtime bundled; no separate installation |
 | Android | Android 10+ USB, Android 11+ Wi-Fi; supported H.264 encoder |
 | Connection | USB data cable or trusted local Wi-Fi/LAN with Android wireless debugging |
-| External dependencies | Automatically downloaded and SHA-256 verified on first run (internet required) |
+| External dependencies | Android Platform-Tools downloaded and SHA-256 verified on first run; FFmpeg included |
 
 Version 0.1.2 was physically tested (before the 0.2.0 changes; 0.2.0 local test completed according to the maintainer, without quantitative physical-device results) on a Galaxy Z Fold7 over USB and on an authorized local Wi-Fi debugging connection (short stream test). Common portrait/landscape aspect ratios were verified using the same server size algorithm. Other physical devices, Android versions and encoder combinations need individual testing. The interface is currently primarily Korean.
 
@@ -41,10 +41,10 @@ Version 0.1.2 was physically tested (before the 0.2.0 changes; 0.2.0 local test 
 
 1. Download the Windows x64 ZIP from [Releases](../../releases) and extract the **entire** archive to a writable local folder.
 2. Double-click **admirroring.exe**. The .NET 10 Desktop Runtime is bundled.
-3. On first run, review and accept the Android SDK terms in the app if ADB is missing. The app downloads the pinned official Platform-Tools and LGPL FFmpeg packages directly from their distributors, verifies SHA-256, and installs only the required files into its folder. No PowerShell, administrator privileges, separate runtime installation or manual DLL copying is required.
+3. On first run, review and accept the Android SDK terms in the app if ADB is missing. The app downloads pinned official Platform-Tools from Google, verifies the archive and file SHA-256, and installs only the required files. The compatible LGPL FFmpeg shared libraries are already included, so no FFmpeg download is needed for normal installation. No PowerShell, administrator privileges, separate runtime installation or manual DLL copying is required.
 4. Connect your phone using an authorized USB debugging connection and click Start mirroring. Later launches reuse installed libraries; refresh retries a failed download. Internet is required only if dependencies are missing.
 
-The GitHub archive deliberately omits the separately distributed ADB and FFmpeg binaries. Automatic setup downloads about 91 MB; see [INSTALL.md](INSTALL.md) for details and offline/manual alternatives. The modified scrcpy server and corresponding source are included.
+The GitHub archive deliberately omits ADB binaries under Android SDK terms. A normal first run downloads about 8.2 MB of Platform-Tools; see [INSTALL.md](INSTALL.md) for details and offline/manual alternatives. The modified scrcpy server and corresponding source are included.
 
 ## Wi-Fi connection (Android 11+)
 
@@ -65,7 +65,7 @@ With low-latency auto-tuning enabled, the automatic Wi-Fi profile starts capture
 ## Limitations and responsible use
 
 - Frame-relative delay and the other telemetry are internal stream indicators, **not** measured end-to-end input latency. No latency guarantee is made, and comparative performance is not established by controlled benchmarks. The only physical measurements in these documents were made on v0.1.2 and predate the 0.2.0 changes; no quantitative physical-device measurements for 0.2.0 are documented.
-- The application, `flow.dll` and the bundled modified server must come from the same 0.2.0 build; mixing versions is unsupported. The video stream uses NAR3 framing only.
+- The application, `flow.dll` and the bundled modified server must come from the same release build; mixing versions is unsupported. The video stream uses NAR3 framing only.
 - The latest-frame experiment adds SurfaceTexture GPU cost on the phone and is off by default.
 - Qualcomm KGSL telemetry is optional and device-dependent; missing data is shown as unknown. GameManager interventions require supported games/platforms. A 40 FPS request is not a guarantee of 40 FPS; a game backbuffer change may need a restart.
 - Capture resizing preserves image proportions with encoder alignment, not the game's actual internal render resolution. Key locations may need adjustment between orientations or different game layouts.
@@ -76,7 +76,7 @@ With low-latency auto-tuning enabled, the automatic Wi-Fi profile starts capture
 
 ## Build, tests and contribution
 
-[BUILD.md](BUILD.md) documents Windows and Android toolchain layout and the offline checks. No account-specific files, phone serials, personal settings or user presets are included. See [CHANGELOG.md](CHANGELOG.md) for release history (0.2.0 experimental preview). Please report reproducible issues with app version, Android model/OS, capture resolution/FPS and whether low-latency auto-tuning is enabled; remove serial numbers, personal information and private logs.
+[BUILD.md](BUILD.md) documents Windows and Android toolchain layout and the offline checks. No account-specific files, phone serials, personal settings or user presets are included. See [CHANGELOG.md](CHANGELOG.md) for release history (0.2.1 installation reliability preview). Please report reproducible issues with app version, Android model/OS, capture resolution/FPS and whether low-latency auto-tuning is enabled; remove serial numbers, personal information and private logs.
 
 ## License and acknowledgments
 
@@ -84,4 +84,4 @@ The original admirroring source is licensed under [Apache License 2.0](LICENSE),
 
 - [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy/tree/v3.3.3) — base Android server and protocol.
 - [barry-ran/QtScrcpy](https://github.com/barry-ran/QtScrcpy) — inspiration and public key-mapping format reference. No QtScrcpy executable or Qt library is bundled.
-- This software dynamically uses [FFmpeg](https://ffmpeg.org/) under LGPL-3.0-or-later (the pinned build uses `--enable-version3`). FFmpeg is separately downloaded by the end user; see [third-party notices](THIRD_PARTY_NOTICES.md) for exact source, build and license information.
+- This software dynamically uses [FFmpeg](https://ffmpeg.org/) under LGPL-3.0-or-later (the pinned build uses `--enable-version3`). The four dynamically linked FFmpeg DLLs are built from unmodified upstream source. [Corresponding FFmpeg source](https://github.com/dsw1357/ADmirroring/releases/download/v0.2.1/ffmpeg-v0.2.1-corresponding-source.tar.gz) and the [build recipe and notices](THIRD_PARTY_NOTICES.md) are available from this distribution. Compatible replacement DLLs are permitted.

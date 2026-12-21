@@ -1,8 +1,8 @@
-param([string]$Toolchain=(Join-Path $PSScriptRoot '..\toolchain'),[string]$Out=(Join-Path $PSScriptRoot '..\run'),[string]$Runtime="",[switch]$UiOnly,[switch]$NativeOnly,[switch]$Checks,[switch]$SelfContained)
+param([string]$Toolchain=(Join-Path $PSScriptRoot '..\toolchain'),[string]$Out=(Join-Path $PSScriptRoot '..\run'),[string]$Runtime="",[switch]$UiOnly,[switch]$NativeOnly,[switch]$Checks,[switch]$SelfContained,[string]$Ffmpeg="")
 $ErrorActionPreference='Stop'
 $t=(Resolve-Path $Toolchain).Path
 $llvm=(Get-ChildItem "$t\llvm-*" -Directory | Select-Object -First 1).FullName
-$ff=(Get-ChildItem "$t\ffmpeg-*" -Directory | Select-Object -First 1).FullName
+$ff=if($Ffmpeg){(Resolve-Path $Ffmpeg).Path}else{(Get-ChildItem "$t\ffmpeg-*" -Directory | Select-Object -First 1).FullName}
 $env:PATH="$llvm\bin;$t\cargo\bin;$env:PATH"
 if(Test-Path "$t\rustup"){$env:RUSTUP_HOME="$t\rustup";$env:CARGO_HOME="$t\cargo"}
 $env:DOTNET_CLI_HOME="$t\dotnet"; $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
